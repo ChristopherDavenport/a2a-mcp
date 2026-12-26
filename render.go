@@ -1,0 +1,273 @@
+package a2amcp
+
+// What a model reads: one line in one form, then the server's own words,
+// with the agent's on marked lines.
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"mime"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/ChristopherDavenport/agenttool"
+	"github.com/ChristopherDavenport/openresponses"
+	"github.com/a2aproject/a2a-go/v2/a2a"
+)
+
+// maxCard is the most bytes of one agent's card text.
+const maxCard = 2000
+
+// line is the first line of every result about an agent.
+func line(agent string, task a2a.TaskID, state, contextID string) string {
+	t, c := "none", "none"
+	if task != "" {
+		t = strconv.Quote(string(task))
+	}
+	if contextID != "" {
+		c = strconv.Quote(contextID)
+	}
+	return fmt.Sprintf("agent %s; task %s %s; context %s", strconv.Quote(agent), t, state, c)
+}
+
+// stateWord is a task's state as a result says it.
+func stateWord(s a2a.TaskState) string {
+	if s == a2a.TaskStateUnspecified {
+		return "unknown"
+	}
+	return strings.ReplaceAll(strings.ToLower(strings.TrimPrefix(string(s), "TASK_STATE_")), "_", "-")
+}
+
+var lineBreaks = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\v", "\n", "\f", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n")
+
+// marked is an agent's text with every line marked, so that none reads as
+// the server's.
+func marked(text string) string {
+	return "  | " + strings.ReplaceAll(lineBreaks.Replace(text), "\n", "\n  | ")
+}
+
+// page is a result being written: the text, and the files beside it.
+type page struct {
+	lines []string
+	files []openresponses.Content
+}
+
+// note adds words of the server's own.
+func (p *page) note(s string) {
+	if s != "" {
+		p.lines = append(p.lines, s)
+	}
+}
+
+// quote adds words of an agent's.
+func (p *page) quote(s string) {
+	if s != "" {
+		p.lines = append(p.lines, marked(s))
+	}
+}
+
+func (p *page) words() string { return strings.Join(p.lines, "\n") }
+
+// parts adds an agent's parts, keeping the bytes of a file to go beside
+// the text.
+func (p *page) parts(parts a2a.ContentParts, sep string) {
+	p.quote(partsText(parts, sep, &p.files))
+}
+
+// partsText is an agent's parts as text, runs of them joined by sep. The
+// bytes of a file are added to files, when it is given.
+func partsText(parts a2a.ContentParts, sep string, files *[]openresponses.Content) string {
+	var text []string
+	for _, part := range parts {
+		if part == nil {
+			continue
+		}
+		switch c := part.Content.(type) {
+		case a2a.Text:
+			text = append(text, string(c))
+		case a2a.Data:
+			data, err := json.Marshal(c.Value)
+			if err != nil {
+				data = []byte("(data that is not JSON)")
+			}
+			text = append(text, string(data))
+		case a2a.URL:
+			text = append(text, fmt.Sprintf("[file %q (%s) at %s]", part.Filename, part.MediaType, c))
+		case a2a.Raw:
+			text = append(text, fmt.Sprintf("[file %q (%s), %d bytes]", part.Filename, part.MediaType, len(c)))
+			if files != nil {
+				*files = append(*files, fileContent(part, c))
+			}
+		}
+	}
+	return strings.Join(text, sep)
+}
+
+// fileContent is a file's bytes as a content part.
+func fileContent(part *a2a.Part, data []byte) openresponses.Content {
+	media, _, err := mime.ParseMediaType(part.MediaType)
+	if err != nil {
+		media = "application/octet-stream"
+	}
+	url := "data:" + media + ";base64," + base64.StdEncoding.EncodeToString(data)
+	if strings.HasPrefix(media, "image/") {
+		return &openresponses.InputImage{ImageURL: url}
+	}
+	name := strings.Map(func(r rune) rune {
+		if r < ' ' || r == 0x7f {
+			return -1
+		}
+		return r
+	}, part.Filename)
+	return &openresponses.InputFile{Filename: name, FileData: url}
+}
+
+func (p *page) result(isError bool) agenttool.Result {
+	res := agenttool.Text(p.words())
+	if len(p.files) > 0 {
+		res = agenttool.Parts(append([]openresponses.Content{&openresponses.InputText{Text: p.words()}}, p.files...)...)
+	}
+	res.IsError = isError
+	return res
+}
+
+// approval reports whether a task waits for an approval or a sign-in, which
+// no message of a model's gives: A2A's auth-required, or agentturn's
+// input-required that lists the calls it asks to be allowed.
+func approval(s a2a.TaskStatus) bool {
+	return s.State == a2a.TaskStateAuthRequired ||
+		s.State == a2a.TaskStateInputRequired && s.Message != nil && s.Message.Metadata[metaEscalated] != nil
+}
+
+// taskResult is a task as a result says it: said is what the agent said
+// while it worked, and came reports an artifact the client has had already.
+func taskResult(agent string, t *a2a.Task, said []string, came func(*a2a.Artifact) bool) agenttool.Result {
+	had := func(a *a2a.Artifact) bool { return came != nil && came(a) }
+	var p page
+	p.note(line(agent, t.ID, stateWord(t.Status.State), t.ContextID))
+	if len(said) > 0 {
+		p.note("While working it said:")
+		for _, s := range said {
+			p.quote(s)
+		}
+	}
+	status := t.Status.Message
+	switch {
+	case approval(t.Status):
+		// What is wanted is for the harness or the person, not a model.
+		p.note("It waits for an approval or a sign-in. These tools do not give one.")
+	case status == nil:
+	case t.Status.State == a2a.TaskStateInputRequired:
+		p.note("It asks, and waits for an answer (send with this task):")
+		p.parts(status.Parts, "\n")
+	case t.Status.State.Terminal() && !hasFile(status.Parts) && slices.ContainsFunc(t.Artifacts, func(a *a2a.Artifact) bool {
+		// An answer given in an artifact too is quoted there.
+		return !had(a) && strings.TrimSpace(partsText(a.Parts, "", nil)) == strings.TrimSpace(partsText(status.Parts, "", nil))
+	}):
+	default:
+		p.note("It says:")
+		p.parts(status.Parts, "\n")
+	}
+	for _, a := range t.Artifacts {
+		head := "artifact " + strconv.Quote(string(a.ID))
+		if a.Name != "" {
+			head += " named " + strconv.Quote(cut(a.Name, maxID))
+		}
+		if had(a) {
+			p.note(head + ": its text came earlier, as an " + ArtifactEvent + " event; read shows it.")
+			continue
+		}
+		p.note(head)
+		p.parts(a.Parts, "")
+	}
+	return p.result(false)
+}
+
+// hasFile reports a file's bytes among parts, which their text does not
+// hold.
+func hasFile(parts a2a.ContentParts) bool {
+	return slices.ContainsFunc(parts, func(p *a2a.Part) bool {
+		if p == nil {
+			return false
+		}
+		_, ok := p.Content.(a2a.Raw)
+		return ok
+	})
+}
+
+// replyResult is a message as the whole answer to a send, to task when it
+// was sent to one.
+func replyResult(agent string, task a2a.TaskID, m *a2a.Message) agenttool.Result {
+	var p page
+	p.note(line(agent, task, "answered", m.ContextID))
+	p.note("It answered with a message:")
+	p.parts(m.Parts, "\n")
+	if task == "" && m.ContextID == "" {
+		p.note("Nothing continues this.")
+	}
+	return p.result(false)
+}
+
+func failure(text string) agenttool.Result {
+	res := agenttool.Text(text)
+	res.IsError = true
+	return res
+}
+
+// refused is the result of a request the agent did not take, or that could
+// not be made.
+func refused(agent string, task a2a.TaskID, contextID, what string, err error) agenttool.Result {
+	// "refused" is what the agent answered; anything else went wrong on
+	// the way.
+	state := "error"
+	var answered *a2a.Error
+	if errors.As(err, &answered) {
+		state = "refused"
+	}
+	if errors.Is(err, a2a.ErrTaskNotFound) {
+		state = "unknown"
+		what = strings.TrimSpace("The agent knows no such task: it never had it, or lost it. " + what)
+	}
+	var p page
+	p.note(line(agent, task, state, contextID))
+	p.note(what)
+	p.quote(errorWords(err))
+	return p.result(true)
+}
+
+// errorWords is an error as an agent or its connection worded it.
+func errorWords(err error) string {
+	words := err.Error()
+	var e *a2a.Error
+	if errors.As(err, &e) && len(e.Details) > 0 {
+		if data, merr := json.Marshal(e.Details); merr == nil {
+			words += "\ndetails: " + string(data)
+		}
+	}
+	return cut(words, maxCard)
+}
+
+// cardText is what a card says of an agent.
+func cardText(card *a2a.AgentCard) string {
+	var b strings.Builder
+	b.WriteString(card.Description)
+	for _, s := range card.Skills {
+		fmt.Fprintf(&b, "\nskill %s: %s", s.Name, s.Description)
+	}
+	return cut(b.String(), maxCard)
+}
+
+// cut is s in at most n bytes, cut at a character.
+func cut(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + " [cut]"
+}

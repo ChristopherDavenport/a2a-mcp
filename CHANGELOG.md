@@ -1,0 +1,18 @@
+# Changelog
+
+All user-visible changes to this library. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
+uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
+versions may break the API.
+
+## Unreleased
+
+### Added
+
+- The package `a2amcp`: A2A agents, by name, served to any MCP client
+  through the tools `agents`, `send`, `read` and `cancel`. Work that goes on
+  is an MCP task, which ends when the A2A task ends or waits. What an agent
+  says while it works, and an artifact it streams before the end, are also
+  MCP events.
+- The command `a2a-mcp`, which serves over stdio the agents of a JSON file.
+  Agents that speak A2A 1.0 or 0.3 work, over JSON-RPC or HTTP+JSON.

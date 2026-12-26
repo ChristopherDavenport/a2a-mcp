@@ -1,0 +1,75 @@
+package a2amcp
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/a2aproject/a2a-go/v2/a2aclient"
+)
+
+// The tests' agents answer at once.
+func init() { firstPoll = 10 * time.Millisecond }
+
+// A task is read by its stream and by the calls about it, so an older
+// reading may come after a newer one: it must not undo an end or a question.
+func TestAnOlderReadingDoesNotUndoARest(t *testing.T) {
+	for _, state := range []a2a.TaskState{a2a.TaskStateCompleted, a2a.TaskStateInputRequired} {
+		f := newFollow(&agent{set: New(Options{})}, nil)
+		f.absorb(&a2a.Task{ID: "t", Status: a2a.TaskStatus{State: state}})
+		if !f.absorb(&a2a.Task{ID: "t", Status: a2a.TaskStatus{State: a2a.TaskStateWorking}}) || f.task.Status.State != state {
+			t.Errorf("%s became %s", state, f.task.Status.State)
+		}
+	}
+}
+
+// The answered question is no rest until the task has been seen without it;
+// what is asked then, in whatever words, is a question again.
+func TestAnAnsweredQuestionIsNotARest(t *testing.T) {
+	task := func(state a2a.TaskState, m *a2a.Message) *a2a.Task {
+		return &a2a.Task{ID: "t", Status: a2a.TaskStatus{State: state, Message: m}}
+	}
+	words := func(id string) *a2a.Message {
+		return &a2a.Message{ID: id, Parts: a2a.ContentParts{a2a.NewTextPart("which?")}}
+	}
+	for name, c := range map[string]struct{ old, next *a2a.Message }{
+		"new id":     {words("q1"), words("q2")},
+		"no id":      {words(""), words("")},
+		"no message": {nil, nil},
+	} {
+		old := task(a2a.TaskStateInputRequired, c.old).Status
+		f := newFollow(&agent{set: New(Options{})}, &old)
+		if f.absorb(task(a2a.TaskStateInputRequired, c.old)) || f.absorb(task(a2a.TaskStateWorking, nil)) {
+			t.Fatalf("%s: rests", name)
+		}
+		if !f.absorb(task(a2a.TaskStateInputRequired, c.next)) {
+			t.Errorf("%s: the next question does not rest", name)
+		}
+	}
+}
+
+// A call the caller gave up is not an agent too slow to answer.
+func TestACancelledCallIsNotSaidToHaveWaited(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	defer srv.Close()
+	defer close(release)
+	client, err := a2aclient.NewFromEndpoints(context.Background(), []*a2a.AgentInterface{
+		{URL: srv.URL, ProtocolBinding: a2a.TransportProtocolJSONRPC, ProtocolVersion: a2a.Version},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFollow(&agent{set: New(Options{}), client: client, card: &a2a.AgentCard{}, alive: context.Background()}, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	msg := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("hi"))
+	_, err = f.open(ctx, sendRequest(msg))
+	if err == nil || strings.Contains(err.Error(), "within") || !strings.Contains(err.Error(), "cancelled") {
+		t.Errorf("err: %v", err)
+	}
+}
