@@ -1,13 +1,23 @@
-// Command a2a-mcp serves over stdio, as an MCP server, the A2A agents of a
-// JSON file:
+// Command a2a-mcp serves A2A agents to any MCP client, over MCP on standard
+// input and output.
+//
+//	a2a-mcp serve --config agents.json
+//	a2a-mcp version
+//	a2a-mcp help
+//
+// The config names the agents:
 //
 //	{"agents": {"reviewer": {"url": "https://host.example", "token_env": "REVIEWER_TOKEN"}}}
 //
-// An agent's card is read from its url: from /.well-known/agent-card.json
-// when the url has no path, else from the url itself. Agents that speak
-// A2A 1.0 or 0.3 work, over JSON-RPC or HTTP+JSON.
+// Each is reached as package connect reaches it, with the value of the
+// variable token_env names as its token.
 //
-//	a2a-mcp agents.json
+// serve runs until its input closes or a stop signal arrives: SIGINT,
+// SIGTERM, SIGQUIT or SIGHUP, the last unless the program was started with it
+// ignored, as nohup starts it.
+//
+// Exit statuses are 0 for success, 1 for a failure to serve and 2 for a
+// usage error.
 package main
 
 import (
@@ -15,21 +25,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
-	"log"
+	"io"
 	"maps"
-	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"slices"
-	"time"
+	"syscall"
 
 	a2amcp "github.com/ChristopherDavenport/a2a-mcp"
-	"github.com/a2aproject/a2a-go/v2/a2a"
-	"github.com/a2aproject/a2a-go/v2/a2aclient"
-	"github.com/a2aproject/a2a-go/v2/a2aclient/agentcard"
-	"github.com/a2aproject/a2a-go/v2/a2acompat/a2av0"
+	"github.com/ChristopherDavenport/a2a-mcp/connect"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -43,28 +50,88 @@ type entry struct {
 	TokenEnv string `json:"token_env,omitempty"`
 }
 
+const usage = `Usage: a2a-mcp <command>
+
+  serve --config FILE  serve the agents of the JSON file FILE over MCP on standard input and output
+  version              print the version
+  help                 print this
+`
+
+// stopSignals are the signals that end serve. SIGHUP is one only when it is
+// not ignored now: nohup starts a program with it ignored so that the program
+// outlives its terminal, and catching it would undo that.
+func stopSignals() []os.Signal {
+	sigs := []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGQUIT}
+	if !signal.Ignored(syscall.SIGHUP) {
+		sigs = append(sigs, syscall.SIGHUP)
+	}
+	return sigs
+}
+
 func main() {
-	if len(os.Args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: a2a-mcp agents.json")
-		os.Exit(2)
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// run runs the command args names and returns its exit status.
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 {
+		switch args[0] {
+		case "serve":
+			return serve(args[1:], stderr)
+		case "version":
+			if len(args) == 1 {
+				fmt.Fprintf(stdout, "a2a-mcp %s\n", version())
+				return 0
+			}
+		case "help", "-h", "-help", "--help":
+			fmt.Fprint(stdout, usage)
+			return 0
+		}
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	fmt.Fprint(stderr, usage)
+	return 2
+}
+
+// version is the version the binary was built at, or (devel).
+func version() string {
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
+		return info.Main.Version
+	}
+	return "(devel)"
+}
+
+func serve(args []string, stderr io.Writer) int {
+	flags := flag.NewFlagSet("a2a-mcp serve", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	path := flags.String("config", "", "the JSON file of the agents")
+	switch err := flags.Parse(args); {
+	case errors.Is(err, flag.ErrHelp):
+		return 0
+	case err != nil:
+		return 2
+	case *path == "" || flags.NArg() > 0:
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), stopSignals()...)
 	defer stop()
-	agents, err := load(ctx, os.Args[1], a2amcp.Options{})
-	if err != nil {
-		log.Fatal(err)
+	agents, err := load(ctx, *path)
+	var server *mcp.Server
+	if err == nil {
+		server, err = agents.Server()
 	}
-	server, err := agents.Server()
-	if err != nil {
-		log.Fatal(err)
+	if err == nil {
+		err = server.Run(ctx, &mcp.StdioTransport{})
 	}
-	if err := server.Run(ctx, &mcp.StdioTransport{}); err != nil && ctx.Err() == nil {
-		log.Fatal(err)
+	if err != nil && ctx.Err() == nil {
+		fmt.Fprintf(stderr, "a2a-mcp: %v\n", err)
+		return 1
 	}
+	return 0
 }
 
 // load makes the set of the agents the file at path names.
-func load(ctx context.Context, path string, o a2amcp.Options) (*a2amcp.Agents, error) {
+func load(ctx context.Context, path string) (*a2amcp.Agents, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -78,65 +145,26 @@ func load(ctx context.Context, path string, o a2amcp.Options) (*a2amcp.Agents, e
 	if len(cfg.Agents) == 0 {
 		return nil, fmt.Errorf("%s: no agents", path)
 	}
-	agents := a2amcp.New(o)
+	agents := a2amcp.New(a2amcp.Options{Version: version()})
 	for _, name := range slices.Sorted(maps.Keys(cfg.Agents)) {
-		client, card, err := dial(ctx, cfg.Agents[name])
-		if err == nil {
-			err = agents.Add(name, client, card)
-		}
-		if err != nil {
+		if err := add(ctx, agents, name, cfg.Agents[name]); err != nil {
 			return nil, fmt.Errorf("agent %q: %w", name, err)
 		}
 	}
 	return agents, nil
 }
 
-// dial reads an agent's card and makes its client.
-func dial(ctx context.Context, e entry) (*a2aclient.Client, *a2a.AgentCard, error) {
-	u, err := url.Parse(e.URL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, nil, errors.New("url is not an http or https URL")
-	}
-	hc := &http.Client{}
+// add reaches the agent of one entry and adds it under name.
+func add(ctx context.Context, agents *a2amcp.Agents, name string, e entry) error {
+	var token string
 	if e.TokenEnv != "" {
-		token := os.Getenv(e.TokenEnv)
-		if token == "" {
-			return nil, nil, fmt.Errorf("the environment variable %s is empty", e.TokenEnv)
+		if token = os.Getenv(e.TokenEnv); token == "" {
+			return fmt.Errorf("the environment variable %s is empty", e.TokenEnv)
 		}
-		hc.Transport = bearer{scheme: u.Scheme, host: u.Host, token: token}
 	}
-	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	resolver := &agentcard.Resolver{Client: hc, CardParser: a2av0.NewAgentCardParser()}
-	card, err := resolver.Resolve(cctx, e.URL)
+	client, card, err := connect.Dial(ctx, e.URL, connect.Options{Token: token})
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
-	client, err := a2aclient.NewFromCard(ctx, card,
-		a2aclient.WithDefaultsDisabled(),
-		a2aclient.WithJSONRPCTransport(hc),
-		a2aclient.WithRESTTransport(hc),
-		a2av0.WithJSONRPCTransport(a2av0.JSONRPCTransportConfig{Client: hc}),
-		a2aclient.WithCompatTransport(a2av0.Version, a2a.TransportProtocolHTTPJSON,
-			a2av0.NewRESTTransportFactory(a2av0.RESTTransportConfig{Client: hc})),
-	)
-	if err != nil {
-		return nil, nil, err
-	}
-	return client, card, nil
-}
-
-// bearer puts the token on requests to the agent's own scheme and host,
-// and on no other: not on a redirect elsewhere, nor where a card points
-// elsewhere.
-type bearer struct {
-	scheme, host, token string
-}
-
-func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r.URL.Scheme == b.scheme && r.URL.Host == b.host {
-		r = r.Clone(r.Context())
-		r.Header.Set("Authorization", "Bearer "+b.token)
-	}
-	return http.DefaultTransport.RoundTrip(r)
+	return agents.Add(name, client, card)
 }

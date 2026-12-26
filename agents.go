@@ -94,6 +94,8 @@ const instructions = "Each tool takes the name of an agent; agents lists them. "
 
 // Options tunes [New].
 type Options struct {
+	// Version is the version the MCP server reports; empty is "0.0.0".
+	Version string
 	// Wait is how long send waits for an agent to answer or to name a
 	// task, and how long a task may go on showing a question that was
 	// answered; zero is [DefaultWait].
@@ -146,7 +148,8 @@ func New(o Options) *Agents {
 }
 
 // Add adds an agent under name, reached through client and described by
-// card. It may be called while serving.
+// card, which are a2a-go/v2's: a caller is tied to that major version. It may
+// be called while serving. Package connect makes both from a URL.
 func (a *Agents) Add(name string, client *a2aclient.Client, card *a2a.AgentCard) error {
 	if name == "" || len(name) > maxID {
 		return fmt.Errorf("a2amcp: an agent's name has 1 to %d bytes", maxID)
@@ -192,7 +195,7 @@ func (a *Agents) Server() (*mcp.Server, error) {
 	if a.server != nil {
 		return a.server, nil
 	}
-	s, err := mcpserver.Options{Instructions: instructions}.NewServer("a2a-mcp", "0.0.0", a.tools()...)
+	s, err := mcpserver.Options{Instructions: instructions}.NewServer("a2a-mcp", cmp.Or(a.opts.Version, "0.0.0"), a.tools()...)
 	if err != nil {
 		return nil, err
 	}

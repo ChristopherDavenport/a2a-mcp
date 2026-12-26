@@ -2,16 +2,57 @@ GO ?= go
 STATICCHECK ?= $(GO) run honnef.co/go/tools/cmd/staticcheck@latest
 GOVULNCHECK ?= $(GO) run golang.org/x/vuln/cmd/govulncheck@latest
 
-.PHONY: build test vet fmt tidy tidy-check lint vuln check
+.PHONY: build deps test vet fmt tidy tidy-check lint vuln check \
+	release-guard release release-commit clean
 
 build:
 	$(GO) build ./...
+
+# The module must build from agenttool (and its mcpserver), openresponses,
+# the MCP Go SDK, a2a-go and the standard library alone. What those bring is
+# their choice and not this module's, so it is allowed as their
+# requirements and no further: a2a-go/v2 brings a2a-go for agents that speak
+# 0.3, and uuid, gRPC, protobuf and genproto; the SDK brings its JSON and
+# schema packages and golang.org/x modules. agentturn is not among them: this
+# module serves its agents and may not depend on it.
+#
+# The list is read first and filtered after: a go list that fails prints part
+# of it or nothing, which a filter would pass.
+deps:
+	@all=$$($(GO) list -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' ./...) || exit 1; \
+	  deps=$$(printf '%s\n' "$$all" \
+	  | grep -v '^github.com/ChristopherDavenport/a2a-mcp' \
+	  | grep -v '^github.com/ChristopherDavenport/agenttool' \
+	  | grep -v '^github.com/ChristopherDavenport/openresponses' \
+	  | grep -v '^github.com/modelcontextprotocol/go-sdk' \
+	  | grep -v '^github.com/a2aproject/a2a-go' \
+	  | grep -v '^github.com/google/jsonschema-go' \
+	  | grep -v '^github.com/google/uuid$$' \
+	  | grep -v '^github.com/segmentio/asm' \
+	  | grep -v '^github.com/segmentio/encoding' \
+	  | grep -v '^github.com/yosida95/uritemplate/v3' \
+	  | grep -v '^golang.org/x/mod' \
+	  | grep -v '^golang.org/x/net' \
+	  | grep -v '^golang.org/x/oauth2' \
+	  | grep -v '^golang.org/x/sync' \
+	  | grep -v '^golang.org/x/sys' \
+	  | grep -v '^golang.org/x/text' \
+	  | grep -v '^golang.org/x/time' \
+	  | grep -v '^google.golang.org/genproto/' \
+	  | grep -v '^google.golang.org/grpc' \
+	  | grep -v '^google.golang.org/protobuf' \
+	  || true); \
+	  test -z "$$deps" || { echo "module depends on: $$deps"; exit 1; }
 
 test:
 	$(GO) test -race ./...
 
 vet:
 	$(GO) vet ./...
+
+# Fails when a file is not gofmt-formatted, so the check says which.
+fmt:
+	gofmt -l . && test -z "$$(gofmt -l .)"
 
 tidy:
 	$(GO) mod tidy
@@ -21,9 +62,6 @@ tidy:
 tidy-check:
 	$(GO) mod tidy -diff
 
-fmt:
-	gofmt -l . && test -z "$$(gofmt -l .)"
-
 lint:
 	$(STATICCHECK) ./...
 
@@ -31,4 +69,50 @@ vuln:
 	$(GOVULNCHECK) ./...
 
 # Everything CI runs.
-check: fmt tidy-check vet lint vuln test
+check: fmt tidy-check vet deps lint vuln test
+
+# Checks one tag is safe to push, before it is pushed. A pushed tag is
+# permanent: the proxy and the checksum database keep the version
+# forever, so this is the last point at which a mistake is free:
+#   make release-guard TAG=v0.1.0
+release-guard:
+	@test -n "$(TAG)" || { echo "usage: make release-guard TAG=<tag>"; exit 1; }
+	@scripts/release-guard.sh "$(TAG)"
+
+# Cut a release:
+#
+#   make release VERSION=v0.1.0
+#
+# The changelog's Unreleased section is dated and becomes the release
+# commit, which is checked and committed; the tag is guarded, then written
+# with the changelog section as its message, and the branch and the tag
+# are pushed in one atomic push. Nothing is public until that last line.
+# If a guard refuses, undo with git reset --hard HEAD~1 and git tag -d.
+release: release-commit
+	@scripts/release-guard.sh "$(VERSION)"
+	@notes="$$(scripts/release-notes.sh $(VERSION))" || exit 1; \
+	 git tag -a $(VERSION) -m "$$notes"
+	git push origin --atomic HEAD $(VERSION)
+
+# Dates the changelog, checks everything, commits. Nothing here is pushed,
+# so a failure costs a git reset and no more. TRAILER, when set, is
+# appended to the commit message.
+#
+# The changelog is dated through a temp file rather than sed -i, which is
+# a GNU-ism: BSD sed reads the argument after -i as a backup suffix, so
+# the GNU spelling fails outright on macOS, where these releases are cut.
+# The temp file is removed if sed dies, so a failed run leaves nothing
+# untracked behind for the clean-tree gate to trip over next time.
+release-commit:
+	@test -n "$(VERSION)" || { echo "usage: make release VERSION=vX.Y.Z"; exit 1; }
+	@grep -q '^## Unreleased$$' CHANGELOG.md || { echo "CHANGELOG.md has no Unreleased section"; exit 1; }
+	@test -z "$$(git status --porcelain)" || { echo "working tree is not clean"; exit 1; }
+	sed 's/^## Unreleased$$/## $(VERSION) - '"$$(date +%F)"'/' CHANGELOG.md > CHANGELOG.md.tmp \
+	  && mv CHANGELOG.md.tmp CHANGELOG.md \
+	  || { rm -f CHANGELOG.md.tmp; exit 1; }
+	$(MAKE) tidy
+	$(MAKE) check
+	git add -A && git commit -q -m "Release $(VERSION)" $(if $(TRAILER),-m "$(TRAILER)")
+
+clean:
+	rm -rf .cache

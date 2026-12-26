@@ -3,21 +3,17 @@ package a2amcp_test
 import (
 	"context"
 	"log"
+	"os"
 
 	a2amcp "github.com/ChristopherDavenport/a2a-mcp"
-	"github.com/a2aproject/a2a-go/v2/a2aclient"
-	"github.com/a2aproject/a2a-go/v2/a2aclient/agentcard"
+	"github.com/ChristopherDavenport/a2a-mcp/connect"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // One agent, served to one caller over stdio.
 func Example() {
 	ctx := context.Background()
-	card, err := agentcard.DefaultResolver.Resolve(ctx, "https://reviewer.example")
-	if err != nil {
-		log.Fatal(err)
-	}
-	client, err := a2aclient.NewFromCard(ctx, card)
+	client, card, err := connect.Dial(ctx, "https://reviewer.example", connect.Options{Token: os.Getenv("REVIEWER_TOKEN")})
 	if err != nil {
 		log.Fatal(err)
 	}

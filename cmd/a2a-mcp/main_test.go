@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"iter"
 	"net/http"
 	"net/http/httptest"
@@ -130,7 +129,7 @@ func TestAgentsOfAFile(t *testing.T) {
 	agents, err := load(context.Background(), write(t, config{Agents: map[string]entry{
 		"new": {URL: one.URL, TokenEnv: "ECHO_TOKEN"},
 		"old": {URL: two.URL},
-	}}), a2amcp.Options{})
+	}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,32 +151,6 @@ func TestAgentsOfAFile(t *testing.T) {
 	}
 }
 
-// The token does not follow a redirect to another host, nor a card that
-// points to one.
-func TestTheTokenStaysAtItsHost(t *testing.T) {
-	var elsewhere seen
-	other := httptest.NewServer(elsewhere.wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"name":"x","supportedInterfaces":[]}`)
-	})))
-	defer other.Close()
-	var here seen
-	first := httptest.NewServer(here.wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, other.URL+"/card", http.StatusFound)
-	})))
-	defer first.Close()
-	t.Setenv("TOKEN", "secret-token")
-	_, err := load(context.Background(), write(t, config{Agents: map[string]entry{"a": {URL: first.URL, TokenEnv: "TOKEN"}}}), a2amcp.Options{})
-	if err == nil {
-		t.Error("a card with no interface was taken")
-	}
-	if got := here.auth[a2asrv.WellKnownAgentCardPath]; got != "Bearer secret-token;" {
-		t.Errorf("here: %q", got)
-	}
-	if got := elsewhere.auth["/card"]; got != ";" {
-		t.Errorf("elsewhere got %q", got)
-	}
-}
-
 func TestAFileThatDoesNotLoad(t *testing.T) {
 	for name, c := range map[string]struct{ file, say string }{
 		"empty":    {`{}`, "no agents"},
@@ -186,9 +159,43 @@ func TestAFileThatDoesNotLoad(t *testing.T) {
 		"no token": {`{"agents":{"a":{"url":"http://x","token_env":"NOT_SET_ANYWHERE"}}}`, "NOT_SET_ANYWHERE is empty"},
 		"no card":  {`{"agents":{"a":{"url":"http://127.0.0.1:1"}}}`, `agent "a"`},
 	} {
-		_, err := load(context.Background(), write(t, c.file), a2amcp.Options{})
+		_, err := load(context.Background(), write(t, c.file))
 		if err == nil || !strings.Contains(err.Error(), c.say) {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestTheCommandLine(t *testing.T) {
+	agents := write(t, `{}`)
+	for _, c := range []struct {
+		args          []string
+		status        int
+		out, errOrOut string
+	}{
+		{args: nil, status: 2, errOrOut: "Usage: a2a-mcp <command>"},
+		{args: []string{"nope"}, status: 2, errOrOut: "Usage:"},
+		{args: []string{agents}, status: 2, errOrOut: "Usage:"},
+		{args: []string{"help"}, out: "Usage:"},
+		{args: []string{"--help"}, out: "Usage:"},
+		{args: []string{"version"}, out: "a2a-mcp "},
+		{args: []string{"version", "x"}, status: 2, errOrOut: "Usage:"},
+		{args: []string{"serve"}, status: 2, errOrOut: "Usage:"},
+		{args: []string{"serve", "--config", agents, "x"}, status: 2, errOrOut: "Usage:"},
+		{args: []string{"serve", "--nope"}, status: 2, errOrOut: "-nope"},
+		{args: []string{"serve", "-h"}, errOrOut: "-config"},
+		{args: []string{"serve", "--config", agents}, status: 1, errOrOut: "a2a-mcp: " + agents + ": no agents"},
+		{args: []string{"serve", "--config", agents + ".none"}, status: 1, errOrOut: "no such file"},
+	} {
+		var out, errw strings.Builder
+		if got := run(c.args, &out, &errw); got != c.status {
+			t.Errorf("%q: status %d, want %d", c.args, got, c.status)
+		}
+		if !strings.Contains(out.String(), c.out) || c.out == "" && out.Len() > 0 {
+			t.Errorf("%q: stdout %q", c.args, out.String())
+		}
+		if !strings.Contains(errw.String(), c.errOrOut) {
+			t.Errorf("%q: stderr %q", c.args, errw.String())
 		}
 	}
 }
