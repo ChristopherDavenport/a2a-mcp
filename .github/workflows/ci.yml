@@ -22,8 +22,11 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ matrix.go }}
+          cache-dependency-path: go.sum
       - name: Build
         run: make build
+      - name: Module depends on agenttool, openresponses, the MCP Go SDK, a2a-go and the standard library only
+        run: make deps
       - name: Vet
         run: make vet
       - name: Test
@@ -43,6 +46,7 @@ jobs:
           # The runner's cached 1.26 can lag a security release, which
           # govulncheck then reports.
           check-latest: true
+          cache-dependency-path: go.sum
       - name: Check formatting
         run: make fmt
       - name: Check go.mod and go.sum are tidy

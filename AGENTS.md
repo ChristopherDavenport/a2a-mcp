@@ -1,7 +1,8 @@
 # a2a-mcp
 
-An ordinary MCP server for A2A agents: the package `a2amcp` and the command
-`cmd/a2a-mcp`.
+An ordinary MCP server for A2A agents: the package `a2amcp`, the package
+`connect`, which reaches an agent at a URL, and the command `cmd/a2a-mcp`.
+The design is `docs/design.md`; read it before changing the shape.
 
 ## What holds
 
@@ -24,28 +25,44 @@ An ordinary MCP server for A2A agents: the package `a2amcp` and the command
 - No follow runs for ever without a bound or a way to end it: a task lost,
   reads failing, an agent forgotten, an answer not taken.
 
-## Layout
-
-- `agents.go`: the set of agents, its options and MCP server, and the calls
-  to an agent.
-- `tools.go`: the four tools.
-- `follow.go`: following one stretch of a task by stream, subscribe and
-  reads; it is the MCP task, and is found again by its id.
-- `approve.go`: asking the harness about a wait and sending what it decides.
-- `render.go`: what a model reads.
-- `events.go`: the two event types.
-- `cmd/a2a-mcp`: the command.
-
-## Checks
-
-`make check` (fmt, tidy-check, vet, staticcheck, govulncheck, race tests)
-must pass before any commit. Run it as
-`GOWORK=off GOFLAGS=-mod=readonly make check`, which keeps a `go.work` and
-your own Go flags out of it. Tests are offline: agents written with a2a-go
-served by `httptest`, and an MCP client over in-memory transports.
-
 ## Module
 
-`github.com/ChristopherDavenport/a2a-mcp`; Go 1.26 is the floor. Siblings are
-used at their published tags: never commit a `replace` directive or a
-`go.work`.
+- Module path: `github.com/ChristopherDavenport/a2a-mcp`. Go 1.26.
+- One module, no nested modules. The root package is `a2amcp`.
+- The module depends on `agenttool` (its `mcpserver`; the tests use its
+  `mcpclient` too), `openresponses`, the MCP Go SDK
+  (`github.com/modelcontextprotocol/go-sdk`), `a2a-go/v2` and the standard
+  library. What those bring is allowed as their requirements and no further:
+  `a2a-go` for agents that speak 0.3, `google/uuid`, gRPC, protobuf and
+  genproto from `a2a-go`; `google/jsonschema-go`, `segmentio/asm` and
+  `segmentio/encoding`, `yosida95/uritemplate/v3` and `golang.org/x` modules
+  from the SDK and those. `make deps` enforces it for the packages a build
+  uses. agentturn is not among them.
+- Siblings are used at their published tags: never commit a `replace`
+  directive or a `go.work`.
+
+## Layout
+
+- The root package, `a2amcp`: `agents.go`, the set of agents, its options and
+  MCP server, and the calls to an agent; `tools.go`, the four tools;
+  `follow.go`, following one stretch of a task by stream, reads and
+  subscribe, which is the MCP task and is found again by its id;
+  `approve.go`, asking the harness about a wait and sending what it decides;
+  `render.go`, what a model reads; `events.go`, the two event types.
+- `connect`: `Dial`, an agent's client and card from its URL. Requests stay at
+  the URL's origin, and a token goes over https or loopback alone. It imports
+  no other package of the module.
+- `cmd/a2a-mcp`: the command, `serve`, `version` and `help`, over `a2amcp`
+  and `connect`.
+- `docs/design.md`: why it has this shape.
+
+## Conventions
+
+- `make check` must pass before any commit. Run it as
+  `GOWORK=off GOFLAGS=-mod=readonly make check`, which keeps a `go.work` and
+  your own Go flags out of it.
+- Tests are table-driven and offline: agents written with a2a-go served by
+  `httptest`, and an MCP client over in-memory transports.
+- Changes go under `## Unreleased` in `CHANGELOG.md`, each a line that begins
+  `- Added:`, `- Changed:` or `- Fixed:`. The user merges and releases:
+  `make release VERSION=vX.Y.Z` is the user's command.

@@ -779,3 +779,13 @@ func TestAnArgumentTheToolDoesNotHaveIsRefused(t *testing.T) {
 		t.Fatalf("the agent was sent %d messages", n)
 	}
 }
+
+// The server says of itself the version its program gave.
+func TestTheVersionTheServerReports(t *testing.T) {
+	for given, want := range map[string]string{"": "0.0.0", "v1.2.3": "v1.2.3"} {
+		s := newRig(t, a2amcp.Options{Version: given}, serveOptions{}).connect()
+		if got := s.remote.Session().InitializeResult().ServerInfo.Version; got != want {
+			t.Errorf("Version %q: the server reports %q", given, got)
+		}
+	}
+}

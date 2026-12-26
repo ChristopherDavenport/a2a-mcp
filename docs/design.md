@@ -1,0 +1,67 @@
+# Design
+
+a2a-mcp lets any MCP client use A2A agents. It is an ordinary MCP server:
+nothing in it needs help from one harness.
+
+## One server for all agents
+
+The agents are named, and every tool takes the name. Adding or forgetting an
+agent while the server runs therefore changes no tool. An agent is its card
+and its address, and needs no extension of A2A: what a card does not declare
+is not used.
+
+What an agent says, its card included, is data. Every result begins with one
+line in the server's own words, naming the agent, the task, its state and the
+context, and the agent's words are on lines marked `  | `.
+
+## A URL is one agent's address
+
+The command and `connect` take an agent's URL from whoever configures it; the
+card at that URL is the agent's own words. So requests go to the URL's origin
+alone, whatever the card or a redirect says: else an agent could have the
+user's messages posted to any host, this machine's own ports among them. A
+token goes over http only to loopback.
+
+## One server for one caller
+
+Whoever connects to a server shares its tasks and events. MCP names no caller,
+so callers are kept apart only where each has a connection of its own: a
+harness gives each caller its own `Agents` set. There are no session keys.
+
+## A follow and its MCP task
+
+A follow is one stretch of one A2A task's work, from a message until the task
+ends or waits for something. It is the MCP task of the `send` that began it,
+which ends with the answer or the question. A task that asks and is answered
+so has several follows, one after another.
+
+No follow runs for ever without a bound or a way to end it: the agent no
+longer knows the task, reads fail for `Options.LostAfter`, the agent is
+forgotten, or an answer is not taken within `Options.Wait`.
+
+## The id
+
+An MCP task's id is the agent's name, the A2A task's id and a part of the
+follow's own, each path-escaped and joined by `/`. A server started since reads
+it back and follows the task again, so the form is not to change. The last part
+is there because one A2A task has several follows; the id of an earlier one
+shows the work as it is now. A model and an event see the A2A id alone.
+
+A find that cannot reach the agent gives a follow that goes on looking, never
+an error: a harness may take an error as the loss of the task.
+
+## Approvals are a function, not MCP
+
+A permission is not MCP's to carry. A model must not be able to give one, and
+a harness that can decide holds both ends in process already, so nothing has
+to cross a protocol. It gives `Options.Approve`, which is asked about each call
+a task waits on; its answer goes to the agent over A2A. To a model, and to
+every MCP client, the task only waits or works: no question, no `_meta`, no
+event and no tool is about an approval.
+
+## It reads before it subscribes
+
+After a message's own stream, a follow reads the task and only then takes its
+stream up again. An agent that speaks A2A 0.3 (a2a-go v0.3.15) begins a
+resubscribe with no snapshot of the task, so what changed while nothing was
+connected would stay unseen until the agent next said something.

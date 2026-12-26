@@ -4,7 +4,7 @@ Use [A2A](https://a2a-protocol.org) agents from any MCP client. It is an
 ordinary MCP server with four tools, each of which takes the agent's name.
 Agents that speak A2A 1.0 or 0.3 work.
 
-Status: a prototype; nothing is released.
+Status: before v1.0.0; the API may change.
 
 ## The tools
 
@@ -35,8 +35,22 @@ events. Give each caller a server of its own.
 
 ## The command
 
-Build it with `go build ./cmd/a2a-mcp`. It serves over stdio the agents of a
-JSON file:
+```sh
+go install github.com/ChristopherDavenport/a2a-mcp/cmd/a2a-mcp@latest
+```
+
+```
+a2a-mcp serve --config FILE   serve the agents of FILE over MCP on standard input and output
+a2a-mcp version               print the version
+a2a-mcp help                  print the usage
+```
+
+`serve` runs until its client hangs up or on a stop signal (SIGINT, SIGTERM,
+SIGQUIT, or SIGHUP unless it was ignored at the start). `version` prints the
+version the binary was built at, or `(devel)`. With no command, or a wrong one,
+it prints the usage and exits with status 2.
+
+The config is a JSON file:
 
 ```json
 {
@@ -48,9 +62,15 @@ JSON file:
 
 An agent's card is read from `/.well-known/agent-card.json` when the url has
 no path, else from the url itself. The token is the value of the variable
-`token_env` names; it goes in the `Authorization` header to the url's own
-scheme and host and nowhere else. Leave `token_env` out for an agent without
-authentication.
+`token_env` names; it goes in the `Authorization` header. Leave `token_env`
+out for an agent without authentication.
+
+Requests go to the url's own scheme, host and port and nowhere else: an
+endpoint a card names elsewhere is not used, a card that names none there is
+refused, and no redirect to another origin is followed. The url holds no user
+or password. With a token it is https, or http to `localhost` or a loopback
+address; without one it may be http to any host, and the messages then cross
+the network in the clear. A card may hold 1 MiB.
 
 The command does not start while the card of any agent cannot be read:
 serving without that agent would tell a client that asks for one of its tasks
@@ -63,7 +83,7 @@ one:
 {
   "mcp_servers": {
     "a2a": {
-      "command": "a2a-mcp /home/me/agents.json",
+      "command": "a2a-mcp serve --config /home/me/agents.json",
       "in": "host",
       "secret_env": ["REVIEWER_TOKEN"]
     }
@@ -77,12 +97,11 @@ enough.
 
 ## From Go
 
+Package `connect` reaches an agent at its URL as the command does, by the same
+rules:
+
 ```go
-card, err := agentcard.DefaultResolver.Resolve(ctx, "https://reviewer.example")
-if err != nil {
-	log.Fatal(err)
-}
-client, err := a2aclient.NewFromCard(ctx, card)
+client, card, err := connect.Dial(ctx, "https://reviewer.example", connect.Options{Token: os.Getenv("REVIEWER_TOKEN")})
 if err != nil {
 	log.Fatal(err)
 }
