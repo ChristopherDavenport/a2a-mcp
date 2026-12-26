@@ -17,6 +17,7 @@ package connect
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -46,13 +47,15 @@ type Options struct {
 	Transport http.RoundTripper
 }
 
-// Dial reads the card of the agent at rawURL and makes its client. The card
-// is read from /.well-known/agent-card.json when the URL has no path, else
-// from the URL itself. Agents that speak A2A 1.0 or 0.3 work, over JSON-RPC
-// or HTTP+JSON.
+// Dial reads the card of the agent at rawURL and makes its client. A URL whose
+// path ends in .json is the card's own. Any other is the agent's base, whose
+// card is read from /.well-known/agent-card.json under its path; where that
+// answers 404 and the URL has a path, the card is read from the URL itself.
+// Agents that speak A2A 1.0 or 0.3 work, over JSON-RPC or HTTP+JSON.
 //
 // The URL is http or https and holds no user or password; it may hold a
-// query. With a token it is https, or http to loopback.
+// query, which each request for the card has. With a token it is https, or
+// http to loopback.
 //
 // Only the card is bounded, at 1 MiB. A reply of the agent's is not: the
 // client returned reads it whole.
@@ -74,8 +77,18 @@ func Dial(ctx context.Context, rawURL string, o Options) (*a2aclient.Client, *a2
 	bounded.Transport = capped{hc.Transport}
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	resolver := &agentcard.Resolver{Client: &bounded, CardParser: a2av0.NewAgentCardParser()}
-	card, err := resolver.Resolve(cctx, rawURL)
+	resolver := &agentcard.Resolver{Client: &bounded, CardParser: parseCard}
+	var under []agentcard.ResolveOption
+	if !strings.HasSuffix(u.Path, ".json") {
+		under = append(under, agentcard.WithPath("/.well-known/agent-card.json"))
+	}
+	card, err := resolver.Resolve(cctx, rawURL, under...)
+	var status *agentcard.ErrStatusNotOK
+	if under != nil && strings.Trim(u.Path, "/") != "" && errors.As(err, &status) && status.StatusCode == http.StatusNotFound {
+		if card, err = resolver.Resolve(cctx, rawURL); err != nil {
+			err = fmt.Errorf("there is no card under the url, and at the url itself: %w", err)
+		}
+	}
 	if big := (*http.MaxBytesError)(nil); errors.As(err, &big) {
 		return nil, nil, errors.New("the card is larger than 1 MiB")
 	}
@@ -102,6 +115,29 @@ func Dial(ctx context.Context, rawURL string, o Options) (*a2aclient.Client, *a2
 		return nil, nil, err
 	}
 	return client, card, nil
+}
+
+// parseCard reads a card of either version. a2a-go leaves out the url of a 0.3
+// card with no preferredTransport, which that version's schema says is JSONRPC.
+func parseCard(b []byte) (*a2a.AgentCard, error) {
+	card, err := a2av0.NewAgentCardParser()(b)
+	if err != nil {
+		return nil, err
+	}
+	var old struct {
+		URL                 string              `json:"url"`
+		PreferredTransport  string              `json:"preferredTransport"`
+		ProtocolVersion     a2a.ProtocolVersion `json:"protocolVersion"`
+		SupportedInterfaces []any               `json:"supportedInterfaces"`
+	}
+	if err := json.Unmarshal(b, &old); err != nil {
+		return nil, err
+	}
+	if old.URL != "" && old.PreferredTransport == "" && len(old.SupportedInterfaces) == 0 {
+		main := &a2a.AgentInterface{URL: old.URL, ProtocolBinding: a2a.TransportProtocolJSONRPC, ProtocolVersion: cmp.Or(old.ProtocolVersion, a2av0.Version)}
+		card.SupportedInterfaces = slices.Insert(card.SupportedInterfaces, 0, main)
+	}
+	return card, nil
 }
 
 // origin is u's scheme, host and port, the port stated.

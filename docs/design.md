@@ -31,7 +31,7 @@ harness gives each caller its own `Agents` set. There are no session keys.
 ## A follow and its MCP task
 
 A follow is one stretch of one A2A task's work, from a message until the task
-ends or waits for something. It is the MCP task of the `send` that began it,
+ends or waits for something. It is the MCP task of the `agent_send` that began it,
 which ends with the answer or the question. A task that asks and is answered
 so has several follows, one after another.
 
@@ -65,3 +65,13 @@ After a message's own stream, a follow reads the task and only then takes its
 stream up again. An agent that speaks A2A 0.3 (a2a-go v0.3.15) begins a
 resubscribe with no snapshot of the task, so what changed while nothing was
 connected would stay unseen until the agent next said something.
+
+For the same reason a message to a task at work is not sent as a stream: such
+an agent takes it and is silent. The reply says it was taken, and the follow
+begins from it.
+
+## An error names no URL
+
+A configured URL may hold a secret, and a redirect names another's address. What
+a tool says of an error therefore has `[url]` where a URL stood, in the agent's
+own words too, which may repeat the request's.

@@ -134,7 +134,7 @@ func TestAgentsOfAFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"new", "old"} {
-		got := call(t, agents, "send", map[string]any{"agent": name, "input": "hi"})
+		got := call(t, agents, "agent_send", map[string]any{"agent": name, "input": "hi"})
 		if !strings.Contains(got, "  | heard hi") {
 			t.Errorf("%s: %s", name, got)
 		}

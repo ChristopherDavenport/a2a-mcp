@@ -2,6 +2,7 @@ package a2amcp
 
 import (
 	"context"
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -73,6 +74,26 @@ func TestACancelledCallIsNotSaidToHaveWaited(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), "within") || !strings.Contains(err.Error(), "cancelled") {
 		t.Errorf("err: %v", err)
 	}
+	// From then on nobody is asked to allow what the work wants.
+	for range 50 {
+		f := newFollow(f.agent, nil)
+		_, _ = f.open(ctx, sendRequest(a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("hi"))))
+		f.mu.Lock()
+		dropped := f.dropped
+		f.mu.Unlock()
+		if !dropped {
+			t.Fatal("the call returned before its work was dropped")
+		}
+	}
+	// Nor is the message said not to be taken, by a stream or joined to a task.
+	msg.TaskID = "t"
+	begun, _ := f.agent.begin(ctx, msg, nil)
+	joined, _ := f.agent.join(ctx, nil, msg)
+	for _, res := range []string{begun.Output.String(), joined.Output.String()} {
+		if !strings.Contains(res, "It is not known whether the agent took the message. agent_read shows the task.") || strings.Contains(res, "not taken") {
+			t.Errorf("result: %s", res)
+		}
+	}
 }
 
 // The decided calls are not asked about again: the status that was decided is
@@ -106,8 +127,8 @@ func TestAnIDHoldsAnyBytes(t *testing.T) {
 		f := newFollow(&agent{name: c[0]}, nil)
 		f.task.ID = a2a.TaskID(c[1])
 		id := f.ID()
-		name, task, ok := splitID(id)
-		if !ok || name != c[0] || string(task) != c[1] || !utf8.ValidString(id) || strings.Count(id, "/") != 2 {
+		name, task, ok := SplitTaskID(id)
+		if !ok || name != c[0] || task != c[1] || !utf8.ValidString(id) || strings.Count(id, "/") != 2 {
 			t.Errorf("id %q reads %q %q %t", id, name, task, ok)
 		}
 		other := newFollow(f.agent, nil)
@@ -115,5 +136,21 @@ func TestAnIDHoldsAnyBytes(t *testing.T) {
 		if other.ID() == id {
 			t.Errorf("two follows of one task have the id %q", id)
 		}
+	}
+	for _, id := range []string{"", "a", "a/t", "a/t/", "/t/x", "a//x", "a/t/x/y", "%zz/t/x", "a/%zz/x", "a/" + strings.Repeat("t", maxID+1) + "/x"} {
+		if name, task, ok := SplitTaskID(id); ok || name != "" || task != "" {
+			t.Errorf("%q reads %q %q %t", id, name, task, ok)
+		}
+	}
+}
+
+// The bound is on the bytes and not on their base64, over all the files.
+func TestTheBoundOfAMessagesFiles(t *testing.T) {
+	half := base64.StdEncoding.EncodeToString(make([]byte, maxFileBytes/2))
+	if parts, err := fileParts([]fileArg{{Data: half}, {Data: half}}); err != nil || len(parts) != 2 {
+		t.Errorf("as many as may be: %d parts, %v", len(parts), err)
+	}
+	if _, err := fileParts([]fileArg{{Data: half}, {Data: half}, {Data: "AA=="}}); err == nil || err.Error() != "the files have more than 8 MiB in all; nothing was sent" {
+		t.Errorf("one more: %v", err)
 	}
 }

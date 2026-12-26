@@ -63,6 +63,9 @@ type follow struct {
 	created, updated time.Time
 	// own is the part of the follow's ID that no other follow has.
 	own string
+	// dropped is set when the call that began the work was cancelled before
+	// it had an answer: the work is only to be cancelled.
+	dropped bool
 	// handed is set when the client was given the follow's MCP task.
 	handed atomic.Bool
 	// asked is the question this follow's message answers, until the task is
@@ -113,11 +116,35 @@ func (f *follow) open(ctx context.Context, req *a2a.SendMessageRequest) (*a2a.Me
 		err := fmt.Errorf("the agent did not answer within %s", f.agent.set.opts.Wait)
 		if ctx.Err() != nil {
 			err = errors.New("the call was cancelled before the agent answered")
+			if req.Message.TaskID == "" {
+				f.mu.Lock()
+				f.dropped = true
+				f.mu.Unlock()
+				go f.drop(first)
+				return nil, fmt.Errorf("%w; a task it names now is cancelled", err)
+			}
 		}
-		err = fmt.Errorf("%w; nothing is known of what it did with the message", err)
 		f.lose(err.Error())
 		return nil, err
 	}
+}
+
+// drop waits, for a time, for the agent to name a task for a cancelled call's
+// message, and has it cancelled. The message named none, and A2A lets an agent
+// name no existing one there: the task is the call's own.
+func (f *follow) drop(first <-chan opened) {
+	select {
+	case o := <-first:
+		if o.err == nil && o.reply == nil {
+			// The follow is over already when the task's first word was a rest.
+			ctx, cancel := context.WithTimeout(f.agent.alive, readTimeout)
+			defer cancel()
+			_, _ = f.agent.cancel(ctx, f.id())
+		}
+	case <-time.After(readTimeout):
+	case <-f.agent.alive.Done():
+	}
+	f.lose("The call was cancelled.")
 }
 
 // live readies f to follow. The follow's context outlives the call that
@@ -142,10 +169,18 @@ func (f *follow) track(ev a2a.Event) {
 }
 
 // followTask follows a task that is known, sending nothing: from what t says
-// on, asked being a question it may still show.
+// on, asked being a question it may still show. With none asked, a follow of
+// the task there already is told t and returned.
 func (ag *agent) followTask(ctx context.Context, t *a2a.Task, asked *a2a.TaskStatus) *follow {
 	f := newFollow(ag, asked)
+	f.task.ID = t.ID
 	unhook := f.live(ctx)
+	if running := f.register(asked == nil); running != f {
+		unhook()
+		f.stop()
+		running.observe(t)
+		return running
+	}
 	f.track(t)
 	go func() {
 		defer unhook()
@@ -512,8 +547,8 @@ func (f *follow) result() agenttool.Result {
 		return failure(line(f.agent.name, f.task.ID, state, f.task.ContextID) + "\n" + f.lost)
 	}
 	res := taskResult(f.agent.name, &f.task, f.said, func(a *a2a.Artifact) bool {
-		// A client that polls events has had an artifact told as one, though
-		// never a file's bytes.
+		// A client that polls events gets an artifact as one, before this or
+		// after, though never a file's bytes.
 		text, told := f.told[a.ID]
 		return told && f.agent.set.polled.Load() && text == partsText(a.Parts, "", nil) && !hasFile(a.Parts)
 	})
@@ -531,15 +566,19 @@ func (f *follow) handle(task a2a.TaskID) string {
 	return url.PathEscape(f.agent.name) + "/" + url.PathEscape(string(task)) + "/" + f.own
 }
 
-// splitID reads the agent's name and the task's id out of a follow's ID.
-func splitID(id string) (name string, task a2a.TaskID, ok bool) {
+// SplitTaskID reads the agent's name and the A2A task's id out of the id of
+// an MCP task this package made. ok is false for an id of any other form.
+func SplitTaskID(id string) (agent, task string, ok bool) {
 	parts := strings.Split(id, "/")
 	if len(parts) != 3 || parts[2] == "" {
 		return "", "", false
 	}
-	name, nerr := url.PathUnescape(parts[0])
-	t, terr := url.PathUnescape(parts[1])
-	return name, a2a.TaskID(t), nerr == nil && terr == nil && t != "" && len(t) <= maxID
+	agent, aerr := url.PathUnescape(parts[0])
+	task, terr := url.PathUnescape(parts[1])
+	if aerr != nil || terr != nil || agent == "" || task == "" || len(agent) > maxID || len(task) > maxID {
+		return "", "", false
+	}
+	return agent, task, true
 }
 
 // find is the task behind an MCP task id this server does not serve: one a
@@ -547,13 +586,13 @@ func splitID(id string) (name string, task a2a.TaskID, ok bool) {
 // it was forgotten. The A2A task's follow is the one already running, else a
 // new one, which sends nothing.
 func (a *Agents) find(ctx context.Context, id string) (agenttool.Task, error) {
-	name, task, ok := splitID(id)
+	name, task, ok := SplitTaskID(id)
 	ag, err := a.agent(name)
 	if !ok || err != nil {
 		return nil, agenttool.ErrTaskLost
 	}
 	f := newFollow(ag, nil)
-	f.task.ID = task
+	f.task.ID = a2a.TaskID(task)
 	// The client has this MCP task, so a send that joins it gives no other.
 	f.handed.Store(true)
 	unhook := f.live(ctx)
@@ -564,7 +603,7 @@ func (a *Agents) find(ctx context.Context, id string) (agenttool.Task, error) {
 	}
 	rctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
-	switch t, err := ag.get(rctx, task); {
+	switch t, err := ag.get(rctx, f.id()); {
 	case errors.Is(err, a2a.ErrTaskNotFound):
 		f.lose(lostUnknown)
 		unhook()

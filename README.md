@@ -11,14 +11,21 @@ Status: before v1.0.0; the API may change.
 | Tool | What it does |
 | --- | --- |
 | `agents` | Lists the agents, with each card's description and skills. |
-| `send` | `agent`, `input`, and optionally `context`, `task`, `refers_to`: new work, the answer to a task's question, or more for a task still working. |
-| `read` | `agent`, `task`: the task's state, what the agent says and what it made, also after it ended. |
-| `cancel` | `agent`, `task`: asks the agent to cancel the task. |
+| `agent_send` | `agent`, `input`, and optionally `files`, `context`, `task`, `refers_to`: new work, the answer to a task's question, or more for a task still working. |
+| `agent_read` | `agent`, `task`: the task's state, what the agent says and what it made, also after it ended. |
+| `agent_cancel` | `agent`, `task`: asks the agent to cancel the task. |
 
 Work that goes on is an MCP task (`io.modelcontextprotocol/tasks`, protocol
-2026-07-28). The `send` returns at once with the task's ids, and the MCP task
+2026-07-28). The `agent_send` returns at once with the task's ids, and the MCP task
 ends when the A2A task ends or waits for something, with the answer or the
-question. A client that takes no MCP tasks gets the ids and uses `read`.
+question. A client that takes no MCP tasks gets the ids and uses `agent_read`. A
+call cancelled before the agent named a task has the task cancelled, if the
+agent names it soon after.
+
+`files` is a list of `{"name", "media_type", "data"}`, with `data` as base64:
+at most 10 files and 8 MiB in all, which as base64 fits the 16 MiB the MCP Go
+SDK takes of one message. Each goes to the agent after the text, whatever the
+card says the agent takes.
 
 Every result begins with one line naming the agent, the task, its state and
 the context. The agent's own words, its card included, are on lines marked
@@ -27,8 +34,9 @@ the context. The agent's own words, its card included, are on lines marked
 A client that subscribes to MCP events also gets, while the work goes on,
 `a2a.message` (what the agent says to its caller) and `a2a.artifact` (an
 artifact, from an agent that streams and marks the last chunk). They are
-early copies: the result holds what they carried, except that an artifact
-is only named there once the client has polled artifact events.
+copies, which a client may read before the result or after: the result holds
+what they carried, except that an artifact is only named there once the client
+has polled artifact events.
 
 One server is one caller: everyone on its connections shares its tasks and
 events. Give each caller a server of its own.
@@ -60,8 +68,10 @@ The config is a JSON file:
 }
 ```
 
-An agent's card is read from `/.well-known/agent-card.json` when the url has
-no path, else from the url itself. The token is the value of the variable
+The url is the agent's base: its card is read from
+`/.well-known/agent-card.json` under the url's path, and where that answers
+404, from the url itself. A url whose path ends in `.json` is the card's own. A
+query in the url goes with each request for the card. The token is the value of the variable
 `token_env` names; it goes in the `Authorization` header. Leave `token_env`
 out for an agent without authentication.
 
@@ -124,7 +134,7 @@ if err := server.Run(ctx, &mcp.StdioTransport{}); err != nil {
 
 No model can answer an approval or a sign-in, and nothing of one goes through
 MCP. To a model, and to any MCP client, the task only waits or works: what is
-wanted is in no result, and `send` refuses a message to a task that waits.
+wanted is in no result, and `agent_send` refuses a message to a task that waits.
 
 A Go harness that embeds the package can decide approvals:
 
@@ -152,23 +162,24 @@ Only agentturn's escalated calls can be decided this way. A sign-in
 (`auth-required`), and any wait with no such calls, ends the MCP task saying
 that it waits, as every wait does without `Approve`, the command's included.
 It is then settled at the agent, outside this server, or the task is cancelled
-with `cancel`; use `read` to see how it went on.
+with `agent_cancel`; use `agent_read` to see how it went on.
 
 ## After a restart
 
 A client that kept an MCP task's id finds the task again from a server that
 started since: work still going on is followed again, with an approval it waits
 for asked about anew, and work that has ended or asks a question is given as
-`read` shows it. Add the agents under the same names before the client asks.
+`agent_read` shows it. Add the agents under the same names before the client asks.
 An id is unknown when its agent is not added, or no longer knows the task. An
 agent that cannot be reached is not one that lost the task: it is looked for
 until `Options.LostAfter`. The id of an earlier stretch of a task, before a
 question was answered, shows the work as it is now. An agent that works on an
 answer without saying so in the task's status still shows the question, and is
-found waiting on it. Without the id, `read` shows the task.
+found waiting on it. Without the id, `agent_read` shows the task.
+`SplitTaskID` gives the agent's name and the A2A task's id of an MCP task's id.
 
 ## Not there yet
 
-- Files in a message. Files in an answer come back as MCP content.
+- A file in a message by its URL. Files in an answer come back as MCP content.
 - Giving an approval from the command, or over MCP.
 - Push notifications.

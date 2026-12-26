@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"mime"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -144,7 +145,7 @@ func approval(s a2a.TaskStatus) bool {
 }
 
 // taskResult is a task as a result says it: said is what the agent said
-// while it worked, and came reports an artifact the client has had already.
+// while it worked, and came reports an artifact the client gets as an event.
 func taskResult(agent string, t *a2a.Task, said []string, came func(*a2a.Artifact) bool) agenttool.Result {
 	had := func(a *a2a.Artifact) bool { return came != nil && came(a) }
 	var p page
@@ -162,7 +163,7 @@ func taskResult(agent string, t *a2a.Task, said []string, came func(*a2a.Artifac
 		p.note("It waits for an approval or a sign-in. These tools do not give one.")
 	case status == nil:
 	case t.Status.State == a2a.TaskStateInputRequired:
-		p.note("It asks, and waits for an answer (send with this task):")
+		p.note("It asks, and waits for an answer (" + toolSend + " with this task):")
 		p.parts(status.Parts, "\n")
 	case t.Status.State.Terminal() && !hasFile(status.Parts) && slices.ContainsFunc(t.Artifacts, func(a *a2a.Artifact) bool {
 		// An answer given in an artifact too is quoted there.
@@ -178,7 +179,7 @@ func taskResult(agent string, t *a2a.Task, said []string, came func(*a2a.Artifac
 			head += " named " + strconv.Quote(cut(a.Name, maxID))
 		}
 		if had(a) {
-			p.note(head + ": its text came earlier, as an " + ArtifactEvent + " event; read shows it.")
+			p.note(head + ": its text comes in an " + ArtifactEvent + " event; " + toolRead + " shows it.")
 			continue
 		}
 		p.note(head)
@@ -224,8 +225,7 @@ func refused(agent string, task a2a.TaskID, contextID, what string, err error) a
 	// "refused" is what the agent answered; anything else went wrong on
 	// the way.
 	state := "error"
-	var answered *a2a.Error
-	if errors.As(err, &answered) {
+	if answered(err) {
 		state = "refused"
 	}
 	if errors.Is(err, a2a.ErrTaskNotFound) {
@@ -239,7 +239,18 @@ func refused(agent string, task a2a.TaskID, contextID, what string, err error) a
 	return p.result(true)
 }
 
-// errorWords is an error as an agent or its connection worded it.
+// answered reports whether err is an A2A error the agent returned. a2a-go makes
+// one too, of these words, of an HTTP status with none, a gateway's among them.
+func answered(err error) bool {
+	var e *a2a.Error
+	return errors.As(err, &e) && !strings.HasPrefix(e.Message, "unexpected HTTP status")
+}
+
+// urls finds the URLs in an error.
+var urls = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s"]*`)
+
+// errorWords is an error as an agent or its connection worded it, with no URL:
+// that of the request may hold a secret, and a redirect names another's.
 func errorWords(err error) string {
 	words := err.Error()
 	var e *a2a.Error
@@ -248,7 +259,7 @@ func errorWords(err error) string {
 			words += "\ndetails: " + string(data)
 		}
 	}
-	return cut(words, maxCard)
+	return cut(urls.ReplaceAllString(words, "[url]"), maxCard)
 }
 
 // cardText is what a card says of an agent.

@@ -79,7 +79,7 @@ func sameCalls(a, b a2a.TaskStatus) bool {
 // wait is from then on as a question answered: not a rest, and not asked
 // again until the task is seen without it.
 func (f *follow) askLocked() {
-	if f.agent.set.opts.Approve == nil || f.over || f.asked != nil || asks(f.task.Status) == nil {
+	if f.agent.set.opts.Approve == nil || f.over || f.dropped || f.asked != nil || asks(f.task.Status) == nil {
 		return
 	}
 	status := f.task.Status

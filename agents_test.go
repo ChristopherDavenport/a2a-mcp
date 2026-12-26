@@ -28,10 +28,10 @@ func TestAgentsAreListedAndAddedWhileServing(t *testing.T) {
 	if err := r.agents.Add("second", other.client(t), other.card); err == nil {
 		t.Error("a name was added twice")
 	}
-	res := s.call("send", `{"agent":"second","input":"echo added"}`)
+	res := s.call("agent_send", `{"agent":"second","input":"echo added"}`)
 	want(t, ended(t, res), `agent "second"; task `, "  | added")
 	r.agents.Forget("second")
-	want(t, text(s.call("send", `{"agent":"second","input":"echo gone"}`)), `there is no agent "second"`, `"fake"`)
+	want(t, text(s.call("agent_send", `{"agent":"second","input":"echo gone"}`)), `there is no agent "second"`, `"fake"`)
 	if len(s.remote.Tools()) != before {
 		t.Error("the tools changed")
 	}
@@ -98,15 +98,15 @@ func TestAnEndedTaskAndAnUnknownOne(t *testing.T) {
 		t.Error("a message to an unknown task was not an error")
 	}
 	want(t, text(res), `task "nothing" unknown`, "not sent")
-	want(t, text(s.task("read", "nothing")), "unknown")
-	want(t, text(s.task("cancel", "nothing")), "unknown", "not cancelled")
-	want(t, text(s.task("cancel", task)), "not cancelled")
+	want(t, text(s.task("agent_read", "nothing")), "unknown")
+	want(t, text(s.task("agent_cancel", "nothing")), "unknown", "not cancelled")
+	want(t, text(s.task("agent_cancel", task)), "not cancelled")
 	if n := len(r.agent.messages()); n != sent {
 		t.Errorf("%d messages reached the agent", n-sent)
 	}
 
 	// The end is still read, and a failure is one.
-	want(t, text(s.task("read", task)), "completed", "  | x")
+	want(t, text(s.task("agent_read", task)), "completed", "  | x")
 	failed := s.send("fly", "")
 	if st := end(t, failed); !st.Result.IsError {
 		t.Error("a failed task is not an error")
@@ -117,7 +117,7 @@ func TestAnEndedTaskAndAnUnknownOne(t *testing.T) {
 	long := strings.Repeat("i", 257)
 	want(t, text(s.send("x", fmt.Sprintf(`"context":%q`, long))), "more than 256 bytes")
 	want(t, text(s.send("x", fmt.Sprintf(`"refers_to":[%q]`, long))), "more than 256 bytes")
-	want(t, text(s.task("read", long)), "more than 256 bytes")
+	want(t, text(s.task("agent_read", long)), "more than 256 bytes")
 	want(t, text(s.send("", "")), "input is empty")
 }
 
@@ -128,7 +128,7 @@ func TestWaitingForAnApproval(t *testing.T) {
 	got := ended(t, res)
 	want(t, got, "auth-required", "approval or a sign-in")
 	task, _ := ids(t, res)
-	read := text(s.task("read", task))
+	read := text(s.task("agent_read", task))
 	for _, text := range []string{got, read} {
 		if strings.Contains(text, "secret.example") {
 			t.Errorf("a model was shown what the approval wants:\n%s", text)
@@ -140,7 +140,7 @@ func TestWaitingForAnApproval(t *testing.T) {
 	if !refusal.IsError || len(r.agent.messages()) != sent {
 		t.Error("the message reached the agent")
 	}
-	want(t, text(s.task("cancel", task)), "canceled")
+	want(t, text(s.task("agent_cancel", task)), "canceled")
 }
 
 func TestABareMessageAsTheAnswer(t *testing.T) {
@@ -214,7 +214,7 @@ func TestCancelFromTheMCPSide(t *testing.T) {
 		t.Errorf("status %s", st.Status)
 	}
 	eventually(t, "the agent is told", func() bool { c := r.agent.cancels(); return len(c) == 1 && string(c[0]) == task })
-	want(t, text(s.task("read", task)), "canceled")
+	want(t, text(s.task("agent_read", task)), "canceled")
 }
 
 func TestCancelByTheTool(t *testing.T) {
@@ -222,7 +222,7 @@ func TestCancelByTheTool(t *testing.T) {
 	s := r.connect()
 	res := s.send("slow forever", "")
 	task, _ := ids(t, res)
-	want(t, text(s.task("cancel", task)), "canceled", "took the cancel")
+	want(t, text(s.task("agent_cancel", task)), "canceled", "took the cancel")
 	if st := end(t, res); st.Status != agenttool.TaskCancelled {
 		t.Errorf("status %s", st.Status)
 	}
@@ -291,11 +291,11 @@ func TestAClientThatTakesNoTasks(t *testing.T) {
 	if res.Task != nil {
 		t.Fatal("a task for a client that takes none")
 	}
-	want(t, text(res), "has not ended", "Read it with read")
+	want(t, text(res), "has not ended", "Read it with agent_read")
 	task, _ := ids(t, res)
-	want(t, text(s.task("read", task)), "working")
+	want(t, text(s.task("agent_read", task)), "working")
 	r.agent.release("later")
-	eventually(t, "it completes", func() bool { return strings.Contains(text(s.task("read", task)), "  | done later") })
+	eventually(t, "it completes", func() bool { return strings.Contains(text(s.task("agent_read", task)), "  | done later") })
 }
 
 func TestAFileAndData(t *testing.T) {
@@ -361,14 +361,14 @@ func TestEvents(t *testing.T) {
 	want(t, string(messages[0].Data), task, "looking")
 	want(t, string(artifacts[0].Data), task, "first findings")
 	r.agent.release("ev")
-	// The events were early copies: what was said is in the result, and
+	// The events were copies: what was said is in the result, and
 	// the artifact this client has polled is named.
 	got := ended(t, res)
-	want(t, got, "While working it said:", "  | looking", "  | the report", "  | all done", "its text came earlier")
+	want(t, got, "While working it said:", "  | looking", "  | the report", "  | all done", "its text comes in an a2a.artifact event; agent_read shows it.")
 	if strings.Contains(got, "first findings") {
 		t.Errorf("an artifact the client polled is told whole again:\n%s", got)
 	}
-	want(t, text(s.task("read", task)), "  | first findings")
+	want(t, text(s.task("agent_read", task)), "  | first findings")
 	if n := len(mine.poll(a2amcp.MessageEvent)) + len(mine.poll(a2amcp.ArtifactEvent)); n != 0 {
 		t.Errorf("%d events more", n)
 	}
@@ -423,7 +423,7 @@ func TestProgressIsNotSaid(t *testing.T) {
 	mine := s.events()
 	res := s.send("report prog", "")
 	task, _ := ids(t, res)
-	eventually(t, "the progress", func() bool { return strings.Contains(text(s.task("read", task)), "working") })
+	eventually(t, "the progress", func() bool { return strings.Contains(text(s.task("agent_read", task)), "working") })
 	time.Sleep(50 * time.Millisecond)
 	r.agent.release("prog")
 	got := ended(t, res)
@@ -442,7 +442,7 @@ func TestReadShowsTheProgress(t *testing.T) {
 	s := r.connect()
 	res := s.send("report now", "")
 	task, _ := ids(t, res)
-	eventually(t, "the progress", func() bool { return strings.Contains(text(s.task("read", task)), "  | progress 40%") })
+	eventually(t, "the progress", func() bool { return strings.Contains(text(s.task("agent_read", task)), "  | progress 40%") })
 	r.agent.release("now")
 	ended(t, res)
 }
@@ -613,7 +613,7 @@ func TestAnApprovalTheOldWay(t *testing.T) {
 			got := ended(t, res)
 			want(t, got, "approval or a sign-in")
 			task, _ := ids(t, res)
-			read := text(s.task("read", task))
+			read := text(s.task("agent_read", task))
 			want(t, read, "approval or a sign-in")
 			for _, text := range []string{got, read} {
 				if strings.Contains(text, "rm -rf") {
@@ -672,7 +672,7 @@ func TestNoHistoryIsAsked(t *testing.T) {
 	ended(t, res)
 	task, _ := ids(t, res)
 	ended(t, s.send("echo h", ""))
-	s.task("read", task)
+	s.task("agent_read", task)
 	r.agent.mu.Lock()
 	defer r.agent.mu.Unlock()
 	for _, h := range r.agent.histories {
@@ -719,7 +719,7 @@ func TestASteerToATaskThatHasJustAsked(t *testing.T) {
 func TestReadAndCancelRefuseWhatTheyDoNotHave(t *testing.T) {
 	r := newRig(t, a2amcp.Options{}, serveOptions{})
 	s := r.connect()
-	for _, tool := range []string{"read", "cancel"} {
+	for _, tool := range []string{"agent_read", "agent_cancel"} {
 		want(t, text(s.call(tool, `{"agent":"fake","task":"t","context":"c"}`)), `unknown field "context"`, "agent and task")
 	}
 }
@@ -741,7 +741,7 @@ func TestAnAgentThatSpeaks03(t *testing.T) {
 	task, contextID := ids(t, res)
 	r.agent.release("old")
 	want(t, ended(t, res), "completed", "  | done old")
-	want(t, text(s.task("read", task)), "completed", contextID)
+	want(t, text(s.task("agent_read", task)), "completed", contextID)
 	asked := s.send("ask", "")
 	want(t, ended(t, asked), "input-required", "  | what is your name?")
 	task, _ = ids(t, asked)
@@ -754,7 +754,7 @@ func TestAnAgentThatSpeaks03(t *testing.T) {
 	want(t, text(s.send("more", `"task":"nothing"`)), "unknown")
 	c := s.send("slow stop", "")
 	id, _ := ids(t, c)
-	want(t, text(s.task("cancel", id)), "canceled")
+	want(t, text(s.task("agent_cancel", id)), "canceled")
 }
 
 // A client that also takes elicitation, as most do, runs the call apart
@@ -773,7 +773,7 @@ func TestAClientWithElicitation(t *testing.T) {
 
 func TestAnArgumentTheToolDoesNotHaveIsRefused(t *testing.T) {
 	r := newRig(t, a2amcp.Options{}, serveOptions{})
-	res := r.connect().call("send", `{"agent":"fake","input":"hello","conversation":"a"}`)
+	res := r.connect().call("agent_send", `{"agent":"fake","input":"hello","conversation":"a"}`)
 	want(t, text(res), `unknown field "conversation"`, "context, task and refers_to")
 	if n := len(r.agent.messages()); n != 0 {
 		t.Fatalf("the agent was sent %d messages", n)
