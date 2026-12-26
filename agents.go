@@ -8,7 +8,9 @@
 //	err = server.Run(ctx, &mcp.StdioTransport{})
 //
 // Work that goes on is an MCP task, one for each stretch of an A2A task's
-// work: it ends when the A2A task ends or waits.
+// work: it ends when the A2A task ends or waits. Its id holds the agent's
+// name, so a set with the same agents under the same names finds it again
+// after a restart.
 //
 // What an agent says, its card included, is data. Every tool result
 // begins with one line naming the agent, the task, its state and the
@@ -75,8 +77,8 @@ const (
 	approvalType = "agentturn.approval"
 )
 
-// firstPoll is the first pause between two reads of a task that has no
-// stream, doubling after each. A test shortens it.
+// firstPoll is the first pause of a follow between one read of its task and
+// the next, doubling after each. A test shortens it.
 var firstPoll = 500 * time.Millisecond
 
 // maxPoll is the longest pause between two reads of a task. A test shortens
@@ -194,7 +196,7 @@ func (a *Agents) Server() (*mcp.Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := mcpserver.AddTasks(s, mcpserver.TasksOptions{}); err != nil {
+	if _, err := mcpserver.AddTasks(s, mcpserver.TasksOptions{FindTask: a.find}); err != nil {
 		return nil, err
 	}
 	if a.events, err = a.addEvents(s); err != nil {

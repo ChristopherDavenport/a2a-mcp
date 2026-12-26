@@ -52,6 +52,10 @@ no path, else from the url itself. The token is the value of the variable
 scheme and host and nowhere else. Leave `token_env` out for an agent without
 authentication.
 
+The command does not start while the card of any agent cannot be read:
+serving without that agent would tell a client that asks for one of its tasks
+that the task is lost.
+
 An entry for it, as [dax](https://github.com/ChristopherDavenport/dax) writes
 one:
 
@@ -131,13 +135,21 @@ that it waits, as every wait does without `Approve`, the command's included.
 It is then settled at the agent, outside this server, or the task is cancelled
 with `cancel`; use `read` to see how it went on.
 
+## After a restart
+
+A client that kept an MCP task's id finds the task again from a server that
+started since: work still going on is followed again, with an approval it waits
+for asked about anew, and work that has ended or asks a question is given as
+`read` shows it. Add the agents under the same names before the client asks.
+An id is unknown when its agent is not added, or no longer knows the task. An
+agent that cannot be reached is not one that lost the task: it is looked for
+until `Options.LostAfter`. The id of an earlier stretch of a task, before a
+question was answered, shows the work as it is now. An agent that works on an
+answer without saying so in the task's status still shows the question, and is
+found waiting on it. Without the id, `read` shows the task.
+
 ## Not there yet
 
 - Files in a message. Files in an answer come back as MCP content.
-- Following a task again after the server restarts. `read` finds it; `send`
-  follows it again only if the agent takes a message while it works, which
-  an agent served by a2a-go's own handler does not. MCP tasks end with the
-  process. A task that waits for an approval then cannot be followed again,
-  so it is not asked about again and can only be cancelled.
 - Giving an approval from the command, or over MCP.
 - Push notifications.
