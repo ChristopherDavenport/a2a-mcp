@@ -17,5 +17,7 @@ versions may break the API.
 - `Options.Approve`: a harness that embeds the package decides the calls an
   agent's task waits to be allowed (agentturn's escalated calls), and the
   task goes on. Nothing of an approval goes through MCP.
+- An MCP task is found again by its id after the server restarts, and its
+  A2A task followed again.
 - The command `a2a-mcp`, which serves over stdio the agents of a JSON file.
   Agents that speak A2A 1.0 or 0.3 work, over JSON-RPC or HTTP+JSON.

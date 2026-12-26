@@ -1,20 +1,24 @@
 package a2amcp
 
 // A follow is one stretch of one A2A task's work, from a message until the
-// task ends or waits. It reads the task by its stream, takes a lost stream
-// up again with subscribe, and reads the task at growing pauses when that
-// fails or there is no streaming. It gives the task up as lost when the
-// agent no longer knows it, when reads fail for Options.LostAfter, or when
-// the agent is forgotten, and gives up on an answer the task has still not
-// taken after Options.Wait. It is the agenttool.Task of the MCP task.
+// task ends or waits. It reads the task by the message's stream. After that
+// stream, and at growing pauses, it reads the task and takes its stream up
+// again with subscribe; without streaming it only reads. It gives the task up
+// as lost when the agent no longer knows it, when reads fail for
+// Options.LostAfter, or when the agent is forgotten, and gives up on an
+// answer the task has still not taken after Options.Wait. It is the
+// agenttool.Task of the MCP task.
 
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -57,6 +61,8 @@ type follow struct {
 	// over is set once, as done is closed; nothing changes after.
 	over             bool
 	created, updated time.Time
+	// own is the part of the follow's ID that no other follow has.
+	own string
 	// handed is set when the client was given the follow's MCP task.
 	handed atomic.Bool
 	// asked is the question this follow's message answers, until the task is
@@ -77,7 +83,7 @@ type follow struct {
 func newFollow(ag *agent, asked *a2a.TaskStatus) *follow {
 	now := time.Now()
 	return &follow{
-		agent: ag, done: make(chan struct{}), created: now, updated: now, asked: asked,
+		agent: ag, done: make(chan struct{}), created: now, updated: now, asked: asked, own: rand.Text(),
 		told: map[a2a.ArtifactID]string{}, wake: make(chan struct{}, 1),
 	}
 }
@@ -128,7 +134,7 @@ func (f *follow) track(ev a2a.Event) {
 	if f.absorb(ev) {
 		f.settle()
 	} else {
-		f.register()
+		f.register(false)
 	}
 	// However long the stream is silent, an answer not taken is not waited
 	// for past Wait.
@@ -193,7 +199,26 @@ func (f *follow) follow(ctx context.Context) {
 	// not.
 	var failing time.Time
 	for !f.resting() && ctx.Err() == nil {
-		if ag.streams() {
+		// The read comes first: an agent that speaks 0.3 (a2a-go v0.3.15)
+		// begins a resubscribe with no snapshot of the task. Of such an agent, a
+		// change between the read and the subscribe is seen with the next event.
+		rctx, cancel := context.WithTimeout(ctx, readTimeout)
+		t, err := ag.get(rctx, id)
+		cancel()
+		switch {
+		case errors.Is(err, a2a.ErrTaskNotFound):
+			f.lose(lostUnknown)
+			return
+		case err == nil:
+			failing = time.Time{}
+			f.absorb(t)
+		case failing.IsZero():
+			failing = time.Now()
+		case time.Since(failing) >= ag.set.opts.LostAfter:
+			f.lose(fmt.Sprintf(lostContact, ag.set.opts.LostAfter))
+			return
+		}
+		if ag.streams() && !f.resting() {
 			for ev, err := range ag.client.SubscribeToTask(ctx, &a2a.SubscribeToTaskRequest{ID: id}) {
 				if err != nil {
 					break
@@ -206,24 +231,6 @@ func (f *follow) follow(ctx context.Context) {
 		}
 		if f.resting() {
 			break
-		}
-		rctx, cancel := context.WithTimeout(ctx, readTimeout)
-		t, err := ag.get(rctx, id)
-		cancel()
-		switch {
-		case errors.Is(err, a2a.ErrTaskNotFound):
-			f.lose(lostUnknown)
-			return
-		case err == nil:
-			failing = time.Time{}
-			if f.absorb(t) {
-				continue
-			}
-		case failing.IsZero():
-			failing = time.Now()
-		case time.Since(failing) >= ag.set.opts.LostAfter:
-			f.lose(fmt.Sprintf(lostContact, ag.set.opts.LostAfter))
-			return
 		}
 		select {
 		case <-ctx.Done():
@@ -283,15 +290,21 @@ func (f *follow) id() a2a.TaskID {
 	return f.task.ID
 }
 
-// register lets a later send join the follow, while it is not over.
-func (f *follow) register() {
+// register lets a later send join the follow, while it is not over. With
+// only set, a follow of the task there already keeps its place and is
+// returned; else f is.
+func (f *follow) register(only bool) *follow {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.over {
 		f.agent.set.mu.Lock()
 		defer f.agent.set.mu.Unlock()
+		if running := f.agent.follows[f.task.ID]; only && running != nil {
+			return running
+		}
 		f.agent.follows[f.task.ID] = f
 	}
+	return f
 }
 
 // observe takes a task as read by someone else, and ends the follow when
@@ -508,8 +521,66 @@ func (f *follow) result() agenttool.Result {
 	return res
 }
 
-// ID implements agenttool.Task.
-func (f *follow) ID() string { return string(f.id()) }
+// ID implements agenttool.Task, and is the MCP task's: the agent's name, the
+// A2A task's id and a part of this follow's own, an A2A task having one
+// follow for each stretch of its work. Each is escaped, so find reads them
+// back whatever bytes they hold.
+func (f *follow) ID() string { return f.handle(f.id()) }
+
+func (f *follow) handle(task a2a.TaskID) string {
+	return url.PathEscape(f.agent.name) + "/" + url.PathEscape(string(task)) + "/" + f.own
+}
+
+// splitID reads the agent's name and the task's id out of a follow's ID.
+func splitID(id string) (name string, task a2a.TaskID, ok bool) {
+	parts := strings.Split(id, "/")
+	if len(parts) != 3 || parts[2] == "" {
+		return "", "", false
+	}
+	name, nerr := url.PathUnescape(parts[0])
+	t, terr := url.PathUnescape(parts[1])
+	return name, a2a.TaskID(t), nerr == nil && terr == nil && t != "" && len(t) <= maxID
+}
+
+// find is the task behind an MCP task id this server does not serve: one a
+// server of the same agents served before it, or one served so long ago that
+// it was forgotten. The A2A task's follow is the one already running, else a
+// new one, which sends nothing.
+func (a *Agents) find(ctx context.Context, id string) (agenttool.Task, error) {
+	name, task, ok := splitID(id)
+	ag, err := a.agent(name)
+	if !ok || err != nil {
+		return nil, agenttool.ErrTaskLost
+	}
+	f := newFollow(ag, nil)
+	f.task.ID = task
+	// The client has this MCP task, so a send that joins it gives no other.
+	f.handed.Store(true)
+	unhook := f.live(ctx)
+	if running := f.register(true); running != f {
+		unhook()
+		f.stop()
+		return running, nil
+	}
+	rctx, cancel := context.WithTimeout(ctx, readTimeout)
+	defer cancel()
+	switch t, err := ag.get(rctx, task); {
+	case errors.Is(err, a2a.ErrTaskNotFound):
+		f.lose(lostUnknown)
+		unhook()
+		return nil, agenttool.ErrTaskLost
+	case err == nil && f.absorb(t):
+		// It has ended, or waits for an answer: what was just read is all.
+		f.lose("")
+	}
+	// Any other failure is the follow's to outlast: an agent that is only away
+	// has not lost the task.
+	go func() {
+		defer unhook()
+		f.follow(f.ctx)
+	}()
+	return f, nil
+}
 
 // Done implements agenttool.Task.
 func (f *follow) Done() <-chan struct{} { return f.done }
@@ -519,11 +590,15 @@ func (f *follow) State(context.Context) (agenttool.TaskState, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	st := agenttool.TaskState{
-		ID: string(f.task.ID), Status: agenttool.TaskWorking, Created: f.created, Updated: f.updated,
+		ID: f.handle(f.task.ID), Status: agenttool.TaskWorking, Created: f.created, Updated: f.updated,
 		Message: line(f.agent.name, f.task.ID, stateWord(f.task.Status.State), f.task.ContextID),
 	}
 	switch {
 	case !f.over:
+		if f.task.Status.State == a2a.TaskStateUnspecified {
+			// Found while its agent is away: nothing is known of it yet.
+			st.Message = fmt.Sprintf("agent %q; task %q; not read yet", f.agent.name, f.task.ID)
+		}
 		if approval(f.task.Status) {
 			st.Message += "; it waits for an approval"
 		}

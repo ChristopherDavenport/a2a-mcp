@@ -53,6 +53,12 @@ type fake struct {
 	refuses bool
 	// holds has the reply to a message kept back until "reply" is released.
 	holds bool
+	// holdsReads has each read of a task, and each resubscribe, kept back
+	// until "read" is released.
+	holdsReads bool
+	// bare has a resubscribe begin with no snapshot of the task, as a2a-go
+	// v0.3.15's does.
+	bare bool
 	// approvals are the parts of each decision received.
 	approvals [][]map[string]any
 }
@@ -206,6 +212,11 @@ func (f *fake) Execute(ctx context.Context, x *a2asrv.ExecutorContext) iter.Seq2
 				_ = artifact(a2a.NewTextPart("a draft")) && status(a2a.TaskStateInputRequired, noID("again?"))
 				return
 			}
+			// "busy" says it works on the answer, and does until released.
+			if word == "busy" {
+				_ = status(a2a.TaskStateWorking, nil) && wait(rest) && artifact(a2a.NewTextPart("done "+rest)) && status(a2a.TaskStateCompleted, nil)
+				return
+			}
 			// "makes" gives an artifact and works on, the status unchanged.
 			if word == "makes" {
 				_ = artifact(a2a.NewTextPart("a draft")) && wait(rest) && status(a2a.TaskStateCompleted, nil)
@@ -279,6 +290,12 @@ func (f *fake) Execute(ctx context.Context, x *a2asrv.ExecutorContext) iter.Seq2
 			status(a2a.TaskStateInputRequired, noID("again?"))
 		case "escalate":
 			status(a2a.TaskStateInputRequired, escalate(rest))
+		case "guards":
+			// A wait the task does not end on: the agent's execution goes on.
+			_ = status(a2a.TaskStateWorking, nil) && wait(rest) && status(a2a.TaskStateAuthRequired, say("sign in")) && wait(rest+" in")
+		case "asks":
+			// A question asked once released.
+			_ = status(a2a.TaskStateWorking, nil) && wait(rest) && status(a2a.TaskStateInputRequired, say("which one?"))
 		case "ask":
 			status(a2a.TaskStateInputRequired, say("what is your name?"))
 		case "approve":
@@ -298,6 +315,10 @@ func (f *fake) Execute(ctx context.Context, x *a2asrv.ExecutorContext) iter.Seq2
 				f.mu.Unlock()
 				if word != "steer" {
 					status(a2a.TaskStateInputRequired, say("which way?"))
+					return
+				}
+				// "held" is taken and finished only once released.
+				if got == "held" && !wait(got) {
 					return
 				}
 				_ = artifact(a2a.NewTextPart("steered: "+got)) && status(a2a.TaskStateCompleted, nil)
@@ -397,6 +418,15 @@ func (s steering) task(ctx context.Context, id a2a.TaskID) (*a2a.Task, error) {
 
 func (s steering) GetTask(ctx context.Context, req *a2a.GetTaskRequest) (*a2a.Task, error) {
 	s.f.history("get", req.HistoryLength)
+	s.f.mu.Lock()
+	holds := s.f.holdsReads
+	s.f.mu.Unlock()
+	if holds {
+		select {
+		case <-s.f.gate("read"):
+		case <-ctx.Done():
+		}
+	}
 	return s.RequestHandler.GetTask(ctx, req)
 }
 
@@ -464,12 +494,29 @@ func (s steering) sent(req *a2a.SendMessageRequest) {
 func (s steering) SubscribeToTask(ctx context.Context, req *a2a.SubscribeToTaskRequest) iter.Seq2[a2a.Event, error] {
 	s.f.mu.Lock()
 	s.f.subscribes++
-	refuse := s.f.noSubscribe
+	refuse, holds, drop := s.f.noSubscribe, s.f.holdsReads, s.f.bare
 	s.f.mu.Unlock()
 	if refuse {
 		return func(yield func(a2a.Event, error) bool) { yield(nil, a2a.ErrUnsupportedOperation) }
 	}
-	return s.RequestHandler.SubscribeToTask(ctx, req)
+	return func(yield func(a2a.Event, error) bool) {
+		if holds {
+			select {
+			case <-s.f.gate("read"):
+			case <-ctx.Done():
+			}
+		}
+		snapshot := drop
+		for ev, err := range s.RequestHandler.SubscribeToTask(ctx, req) {
+			if snapshot && err == nil {
+				snapshot = false
+				continue
+			}
+			if !yield(ev, err) {
+				return
+			}
+		}
+	}
 }
 
 func (s steering) SendStreamingMessage(ctx context.Context, req *a2a.SendMessageRequest) iter.Seq2[a2a.Event, error] {
@@ -513,6 +560,8 @@ type served struct {
 	*fake
 	srv     *httptest.Server
 	handler atomic.Pointer[http.Handler]
+	// working is the handler fail put aside.
+	working *http.Handler
 	card    *a2a.AgentCard
 }
 
@@ -552,6 +601,7 @@ func serve(t *testing.T, o serveOptions) *served {
 // fail has every request of the agent fail, until mend is called.
 func (s *served) fail() (mend func()) {
 	working := s.handler.Load()
+	s.working = working
 	var broken http.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "broken", http.StatusBadGateway)
 	})
@@ -572,6 +622,29 @@ func (s *served) failSends(fail http.HandlerFunc) {
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		working.ServeHTTP(w, r)
+	})
+	s.handler.Store(&broken)
+}
+
+// comesBack has a failing agent answer again from the first request that
+// follows a quiet, which is the start of a follow's round: what it asks
+// first is what it is answered first.
+func (s *served) comesBack() {
+	working := s.working
+	var mu sync.Mutex
+	var last time.Time
+	var back bool
+	var broken http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		back = back || !last.IsZero() && time.Since(last) > 30*time.Millisecond
+		last = time.Now()
+		now := back
+		mu.Unlock()
+		if !now {
+			http.Error(w, "broken", http.StatusBadGateway)
+			return
+		}
+		(*working).ServeHTTP(w, r)
 	})
 	s.handler.Store(&broken)
 }

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aclient"
@@ -95,5 +96,24 @@ func TestDecidedCallsSeenAgain(t *testing.T) {
 	}
 	if !f.absorb(&a2a.Task{ID: "t", Status: wait("n")}) || f.lost != lostRefused {
 		t.Errorf("the wait again: lost %q", f.lost)
+	}
+}
+
+// An MCP task's id holds the agent's name and the A2A task's id whatever
+// bytes they have, and names one follow only.
+func TestAnIDHoldsAnyBytes(t *testing.T) {
+	for _, c := range [][2]string{{"a/b %2F c", "t/1 %"}, {"\xff\xfe /", "id\x00\n"}} {
+		f := newFollow(&agent{name: c[0]}, nil)
+		f.task.ID = a2a.TaskID(c[1])
+		id := f.ID()
+		name, task, ok := splitID(id)
+		if !ok || name != c[0] || string(task) != c[1] || !utf8.ValidString(id) || strings.Count(id, "/") != 2 {
+			t.Errorf("id %q reads %q %q %t", id, name, task, ok)
+		}
+		other := newFollow(f.agent, nil)
+		other.task.ID = f.task.ID
+		if other.ID() == id {
+			t.Errorf("two follows of one task have the id %q", id)
+		}
 	}
 }
