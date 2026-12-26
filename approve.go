@@ -1,0 +1,164 @@
+package a2amcp
+
+// An approval is the harness's to decide, by a function it gives. Nothing of
+// it goes through MCP: the call is in no result, no event and no question.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/a2aproject/a2a-go/v2/a2a"
+)
+
+// Approval is one call of an agent's own tools that a task waits to be
+// allowed. All but Agent is the agent's words.
+type Approval struct {
+	Agent, Task, Context string
+	CallID, Name         string
+	// Arguments is what the call runs with if it is allowed, as the agent
+	// gave it: meant to be JSON, and not checked to be.
+	Arguments json.RawMessage
+	// Reason is why the agent asks.
+	Reason string
+}
+
+// Decision answers one Approval.
+type Decision struct {
+	Approve bool
+	// Note is said to the agent with the decision.
+	Note string
+	// By is who decided, "human", "policy" or "agent", and is sent only when
+	// set. agentturn's front/a2a takes it only where its host lets the caller
+	// say who decided, and else fails the task: leave it empty unless the
+	// agent is known to take it.
+	By string
+}
+
+// asks is the calls a status waits to be allowed. It is nil when a decision
+// cannot be sent: not agentturn's form, a call with no id or name, or calls
+// of the caller's own tools waiting too.
+func asks(s a2a.TaskStatus) (calls []Approval) {
+	if !approval(s) || s.Message == nil {
+		return nil
+	}
+	if pending, _ := s.Message.Metadata[metaPending].([]any); len(pending) > 0 {
+		return nil
+	}
+	listed, _ := s.Message.Metadata[metaEscalated].([]any)
+	for _, l := range listed {
+		m, _ := l.(map[string]any)
+		id, _ := m["call_id"].(string)
+		name, _ := m["name"].(string)
+		if id == "" || name == "" {
+			return nil
+		}
+		args, _ := m["arguments"].(string)
+		reason, _ := m["reason"].(string)
+		calls = append(calls, Approval{CallID: id, Name: name, Arguments: json.RawMessage(args), Reason: reason})
+	}
+	return calls
+}
+
+// sameCalls reports whether b waits for the calls a did.
+func sameCalls(a, b a2a.TaskStatus) bool {
+	ids := func(s a2a.TaskStatus) (ids []string) {
+		for _, c := range asks(s) {
+			ids = append(ids, c.CallID)
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	of := ids(b)
+	return len(of) > 0 && slices.Equal(of, ids(a))
+}
+
+// askLocked asks the harness about a wait it has not been asked about. The
+// wait is from then on as a question answered: not a rest, and not asked
+// again until the task is seen without it.
+func (f *follow) askLocked() {
+	if f.agent.set.opts.Approve == nil || f.over || f.asked != nil || asks(f.task.Status) == nil {
+		return
+	}
+	status := f.task.Status
+	ctx, withdraw := context.WithCancel(f.ctx)
+	f.asked, f.withdraw = &status, withdraw
+	msg := a2a.NewMessage(a2a.MessageRoleUser)
+	msg.TaskID, msg.ContextID = f.task.ID, f.task.ContextID
+	go f.ask(ctx, &status, msg)
+}
+
+// ask asks the harness about each call of a wait, outside the lock, and
+// sends its answers as one message. ctx is done once the task waits so no
+// longer, and then nothing is sent.
+func (f *follow) ask(ctx context.Context, asked *a2a.TaskStatus, msg *a2a.Message) {
+	for _, call := range asks(*asked) {
+		call.Agent, call.Task, call.Context = f.agent.name, string(msg.TaskID), msg.ContextID
+		d, ok := f.agent.set.opts.Approve(ctx, call)
+		if !ok || ctx.Err() != nil {
+			msg.Parts = nil
+			break
+		}
+		data := map[string]any{"type": approvalType, "call_id": call.CallID, "approve": d.Approve, "note": d.Note}
+		if d.By != "" {
+			data["by"] = d.By
+		}
+		msg.Parts = append(msg.Parts, a2a.NewDataPart(data))
+	}
+	f.mu.Lock()
+	current := ctx.Err() == nil
+	if current {
+		f.withdraw = nil
+		if msg.Parts == nil {
+			// No decision: the follow ends saying that the task waits.
+			f.finish("")
+		} else {
+			f.decided = asked
+		}
+	}
+	f.mu.Unlock()
+	if current && msg.Parts != nil {
+		f.send(asked, msg)
+	}
+}
+
+// send sends the decisions, again while they do not arrive and the task
+// waits for them, and wakes the follow to see what comes of it.
+func (f *follow) send(asked *a2a.TaskStatus, msg *a2a.Message) {
+	opts := f.agent.set.opts
+	began, pause := time.Now(), firstPoll
+	for f.shows(asked) {
+		sctx, cancel := context.WithTimeout(f.ctx, opts.Wait)
+		res, err := f.agent.client.SendMessage(sctx, sendRequest(msg))
+		cancel()
+		if err == nil {
+			f.absorb(res)
+			f.await(asked, opts.Wait)
+			break
+		}
+		select {
+		case <-f.ctx.Done():
+		case <-time.After(pause):
+		}
+		pause = min(2*pause, maxPoll)
+		// It may have arrived, or the task have moved on: look before
+		// sending again.
+		rctx, cancel := context.WithTimeout(f.ctx, readTimeout)
+		if t, err := f.agent.get(rctx, msg.TaskID); err == nil {
+			f.absorb(t)
+		}
+		cancel()
+		switch {
+		case errors.Is(err, a2a.ErrInvalidParams):
+			f.giveUp(asked, lostRefused)
+		case time.Since(began) >= opts.LostAfter:
+			f.giveUp(asked, lostUnsent)
+		}
+	}
+	select {
+	case f.wake <- struct{}{}:
+	default:
+	}
+}

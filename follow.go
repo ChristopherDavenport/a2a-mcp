@@ -34,16 +34,20 @@ const (
 	lostUnknown   = "The agent no longer knows the task."
 	lostContact   = "Contact with the agent was lost: the task could not be read for %s. It may still be running there."
 	lostForgotten = "The agent was removed from this server, which follows the task no longer. It was not cancelled and may still be running."
-	// lostUnanswered is said of a task that is as it was: its line keeps the
-	// state.
+	// The last three are said of a task that is as it was.
 	lostUnanswered = "The agent did not take the answer: the task still waits."
+	lostRefused    = "The agent refused the decision: the task still waits."
+	lostUnsent     = "The decision could not be sent to the agent: the task still waits."
 )
 
 type follow struct {
 	agent *agent
-	// stop ends the following.
+	// ctx is the following's, and stop ends it.
+	ctx  context.Context
 	stop context.CancelFunc
 	done chan struct{}
+	// wake has the follow read again at once.
+	wake chan struct{}
 
 	mu sync.Mutex
 	// task is what is known of the task.
@@ -58,6 +62,11 @@ type follow struct {
 	// asked is the question this follow's message answers, until the task is
 	// seen without it: one read or sent as it was stored still holds it.
 	asked *a2a.TaskStatus
+	// withdraw ends the question to the harness about asked, while it is
+	// asked.
+	withdraw context.CancelFunc
+	// decided is the last wait the harness decided.
+	decided *a2a.TaskStatus
 	// said is what the agent said while working, heard naming the last.
 	said  []string
 	heard string
@@ -69,7 +78,7 @@ func newFollow(ag *agent, asked *a2a.TaskStatus) *follow {
 	now := time.Now()
 	return &follow{
 		agent: ag, done: make(chan struct{}), created: now, updated: now, asked: asked,
-		told: map[a2a.ArtifactID]string{},
+		told: map[a2a.ArtifactID]string{}, wake: make(chan struct{}, 1),
 	}
 }
 
@@ -83,14 +92,11 @@ type opened struct {
 // open sends req and returns once the agent has answered with a message,
 // which is returned, or named a task, which is then followed.
 func (f *follow) open(ctx context.Context, req *a2a.SendMessageRequest) (*a2a.Message, error) {
-	// The following outlives the call that began it.
-	fctx, stop := context.WithCancel(context.WithoutCancel(ctx))
-	f.stop = stop
+	forgotten := f.live(ctx)
 	first := make(chan opened, 1)
-	forgotten := context.AfterFunc(f.agent.alive, func() { f.lose(lostForgotten) })
 	go func() {
 		defer forgotten()
-		f.run(fctx, req, first)
+		f.run(f.ctx, req, first)
 	}()
 	wctx, cancel := context.WithTimeout(ctx, f.agent.set.opts.Wait)
 	defer cancel()
@@ -106,6 +112,40 @@ func (f *follow) open(ctx context.Context, req *a2a.SendMessageRequest) (*a2a.Me
 		f.lose(err.Error())
 		return nil, err
 	}
+}
+
+// live readies f to follow. The follow's context outlives the call that
+// began it and is done when the follow ends; the follow ends when its agent
+// is forgotten, until the returned function is called.
+func (f *follow) live(call context.Context) (unhook func() bool) {
+	f.ctx, f.stop = context.WithCancel(context.WithoutCancel(call))
+	return context.AfterFunc(f.agent.alive, func() { f.lose(lostForgotten) })
+}
+
+// track takes the first thing known of the task, before anything else is.
+func (f *follow) track(ev a2a.Event) {
+	asked := f.asked
+	if f.absorb(ev) {
+		f.settle()
+	} else {
+		f.register()
+	}
+	// However long the stream is silent, an answer not taken is not waited
+	// for past Wait.
+	f.await(asked, time.Until(f.created.Add(f.agent.set.opts.Wait)))
+}
+
+// followTask follows a task that is known, sending nothing: from what t says
+// on, asked being a question it may still show.
+func (ag *agent) followTask(ctx context.Context, t *a2a.Task, asked *a2a.TaskStatus) *follow {
+	f := newFollow(ag, asked)
+	unhook := f.live(ctx)
+	f.track(t)
+	go func() {
+		defer unhook()
+		f.follow(f.ctx)
+	}()
+	return f
 }
 
 func (f *follow) run(ctx context.Context, req *a2a.SendMessageRequest, first chan<- opened) {
@@ -131,14 +171,7 @@ func (f *follow) run(ctx context.Context, req *a2a.SendMessageRequest, first cha
 				return
 			}
 			named = true
-			if f.absorb(ev) {
-				f.settle()
-			} else {
-				f.register()
-			}
-			// However long the stream is silent, an answer not taken is not
-			// waited for past Wait.
-			defer time.AfterFunc(time.Until(f.created.Add(f.agent.set.opts.Wait)), f.giveUp).Stop()
+			f.track(ev)
 			first <- opened{}
 		} else if err != nil || f.absorb(ev) {
 			break
@@ -194,6 +227,8 @@ func (f *follow) follow(ctx context.Context) {
 		}
 		select {
 		case <-ctx.Done():
+		case <-f.wake:
+			pause = firstPoll
 		case <-time.After(pause):
 		}
 		pause = min(2*pause, maxPoll)
@@ -224,6 +259,16 @@ func (f *follow) resting() bool {
 func (f *follow) restsLocked() bool {
 	s := f.task.Status.State
 	return f.asked == nil && (s.Terminal() || s == a2a.TaskStateInputRequired || s == a2a.TaskStateAuthRequired)
+}
+
+// question is the question the follow rests on, nil when it rests on none.
+func (f *follow) question() (q *a2a.TaskStatus) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if s := f.task.Status; f.restsLocked() && s.State == a2a.TaskStateInputRequired && !approval(s) {
+		q = &s
+	}
+	return q
 }
 
 func (f *follow) isOver() bool {
@@ -275,7 +320,7 @@ func (f *follow) absorb(ev a2a.Event) bool {
 	case *a2a.TaskArtifactUpdateEvent, *a2a.Message:
 		// The agent is at work on the message: the question it answers is
 		// behind it, and what the status says next is new, even the same.
-		if f.asked != nil {
+		if f.asked != nil && f.withdraw == nil {
 			f.asked, f.task.Status = nil, a2a.TaskStatus{State: a2a.TaskStateWorking}
 		}
 	}
@@ -291,15 +336,29 @@ func (f *follow) absorb(ev a2a.Event) bool {
 		f.say(e)
 	}
 	f.updated = time.Now()
-	return f.restsLocked()
+	f.askLocked()
+	return f.over || f.restsLocked()
 }
 
 // status takes the task's status; the message of a working one that is
 // marked so is something the agent said.
 func (f *follow) status(s a2a.TaskStatus) {
+	// The decided calls are asked about once: agentturn gives no two calls of a
+	// conversation one id. In the status that was decided they are an older
+	// reading, and in another one the agent refused the decision.
+	if f.decided != nil && sameCalls(*f.decided, s) {
+		if !sameStatus(*f.decided, s) {
+			f.task.Status = s
+			f.finish(lostRefused)
+		}
+		return
+	}
 	f.task.Status = s
 	if f.asked != nil && !sameStatus(*f.asked, s) {
-		f.asked = nil
+		if f.withdraw != nil {
+			f.withdraw()
+		}
+		f.asked, f.withdraw = nil, nil
 	}
 	if s.State == a2a.TaskStateWorking && s.Message != nil {
 		if said, _ := s.Message.Metadata[metaMessage].(bool); said {
@@ -370,14 +429,27 @@ func (f *follow) lose(why string) {
 	f.finish(why)
 }
 
-// giveUp ends a follow whose task still shows the question its message
-// answered.
-func (f *follow) giveUp() {
+// shows reports whether the task still shows what asked answers.
+func (f *follow) shows(asked *a2a.TaskStatus) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.asked != nil {
-		f.finish(lostUnanswered)
+	return !f.over && asked != nil && f.asked == asked
+}
+
+// giveUp ends a follow for why, when the task still shows what asked
+// answers.
+func (f *follow) giveUp(asked *a2a.TaskStatus, why string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if asked != nil && f.asked == asked {
+		f.finish(why)
 	}
+}
+
+// await gives up, after d, on an answer the task then still does not show
+// taken.
+func (f *follow) await(asked *a2a.TaskStatus, d time.Duration) {
+	time.AfterFunc(d, func() { f.giveUp(asked, lostUnanswered) })
 }
 
 // settle ends the follow of a task that rests. The task is read once
@@ -419,7 +491,9 @@ func (f *follow) result() agenttool.Result {
 	s := f.task.Status.State
 	if f.lost != "" {
 		state := "lost"
-		if f.lost == lostUnanswered {
+		switch f.lost {
+		case lostUnanswered, lostRefused, lostUnsent:
+			// An answer that did not get through leaves the task as it was.
 			state = stateWord(s)
 		}
 		return failure(line(f.agent.name, f.task.ID, state, f.task.ContextID) + "\n" + f.lost)
@@ -450,6 +524,9 @@ func (f *follow) State(context.Context) (agenttool.TaskState, error) {
 	}
 	switch {
 	case !f.over:
+		if approval(f.task.Status) {
+			st.Message += "; it waits for an approval"
+		}
 	case f.lost == "" && f.task.Status.State == a2a.TaskStateCanceled:
 		st.Status = agenttool.TaskCancelled
 	default:

@@ -12,7 +12,9 @@ An ordinary MCP server for A2A agents: the package `a2amcp` and the command
   harness.
 - It does not depend on agentturn, in code or tests. The names of
   agentturn's extension of A2A that are read are copied as constants.
-- No model gives an approval or a sign-in.
+- No model gives an approval or a sign-in. A decision comes from the
+  function the harness gives (`Options.Approve`), and nothing of an approval
+  goes through MCP: no question, no `_meta`, no event, no tool.
 - What an agent says is data: every result begins with one line of the
   server's own, and the agent's words are on lines marked `  | `.
 - No follow runs for ever without a bound or a way to end it: a task lost,
@@ -25,6 +27,7 @@ An ordinary MCP server for A2A agents: the package `a2amcp` and the command
 - `tools.go`: the four tools.
 - `follow.go`: following one stretch of a task by stream, subscribe and
   reads; it is the MCP task.
+- `approve.go`: asking the harness about a wait and sending what it decides.
 - `render.go`: what a model reads.
 - `events.go`: the two event types.
 - `cmd/a2a-mcp`: the command.
