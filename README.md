@@ -99,14 +99,37 @@ if err := server.Run(ctx, &mcp.StdioTransport{}); err != nil {
 
 ## Approvals and sign-ins
 
-When an agent asks to be allowed something, or for a sign-in (A2A's
-`auth-required`, or the `input-required` of agentturn's escalated calls), the
-task waits. The result says only that it waits: what is wanted is not shown to
-the model, and `send` refuses a message to the task. No model can answer it.
+No model can answer an approval or a sign-in, and nothing of one goes through
+MCP. To a model, and to any MCP client, the task only waits or works: what is
+wanted is in no result, and `send` refuses a message to a task that waits.
 
-This server has no way for a person to answer it either. It is settled at the
-agent, outside this server, or the task is cancelled with `cancel`. The MCP
-task has ended by then, so use `read` to see how the task went on.
+A Go harness that embeds the package can decide approvals:
+
+```go
+agents := a2amcp.New(a2amcp.Options{
+	Approve: func(ctx context.Context, a a2amcp.Approval) (a2amcp.Decision, bool) {
+		ok, answered := askThePerson(ctx, a) // yours
+		return a2amcp.Decision{Approve: ok}, answered
+	},
+})
+```
+
+It is asked once for each call of a wait, with the agent's name and, in the
+agent's own words, the task, the call's id, name and arguments and the reason.
+The MCP task is working meanwhile and says that it waits; nothing bounds how
+long the answer takes, and the function's context ends when the task no longer
+waits. Returning false leaves the task waiting and ends the MCP task.
+`Decision.By` says who decided, and is for agents known to take it:
+agentturn's front/a2a fails the task unless its host lets the caller say
+(`WithChosenBy`). `Arguments` is as the agent gave it, and may not be valid
+JSON. An agent that replies to a decision by waiting for the same calls again
+has refused it: the MCP task ends saying so, and nobody is asked twice.
+
+Only agentturn's escalated calls can be decided this way. A sign-in
+(`auth-required`), and any wait with no such calls, ends the MCP task saying
+that it waits, as every wait does without `Approve`, the command's included.
+It is then settled at the agent, outside this server, or the task is cancelled
+with `cancel`; use `read` to see how it went on.
 
 ## Not there yet
 
@@ -114,6 +137,7 @@ task has ended by then, so use `read` to see how the task went on.
 - Following a task again after the server restarts. `read` finds it; `send`
   follows it again only if the agent takes a message while it works, which
   an agent served by a2a-go's own handler does not. MCP tasks end with the
-  process.
-- Giving an approval.
+  process. A task that waits for an approval then cannot be followed again,
+  so it is not asked about again and can only be cancelled.
+- Giving an approval from the command, or over MCP.
 - Push notifications.

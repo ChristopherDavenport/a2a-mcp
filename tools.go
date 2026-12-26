@@ -119,7 +119,7 @@ func (a *Agents) send(ctx context.Context, args sendArgs) (agenttool.Result, err
 	var asked *a2a.TaskStatus
 	if state == a2a.TaskStateInputRequired {
 		asked = &t.Status
-	} else if slices.ContainsFunc(ag.card.Capabilities.Extensions, func(e a2a.AgentExtension) bool { return e.URI == agentturnExtension }) {
+	} else if ag.extended() {
 		msg.SetMeta(metaSteer, true)
 	}
 	// A follow still running after the read above takes the answer too.
@@ -159,6 +159,12 @@ func (ag *agent) join(ctx context.Context, f *follow, msg *a2a.Message) (agentto
 		return replyResult(ag.name, msg.TaskID, r), nil
 	case *a2a.Task:
 		f.observe(r)
+		// Without the extension's mark the agent may have taken the message
+		// for the answer to a question it had just asked, and works on with
+		// nothing following it.
+		if q := f.question(); q != nil && !ag.extended() && checkIDs(string(r.ID), r.ContextID) == nil {
+			f = ag.followTask(ctx, r, q)
+		}
 	}
 	return handBack(ctx, f), nil
 }

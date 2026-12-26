@@ -4,8 +4,10 @@ package a2amcp_test
 // the other side of the server.
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"iter"
 	"net/http"
 	"net/http/httptest"
@@ -47,6 +49,18 @@ type fake struct {
 	// history length each request asked for, -1 for none said.
 	steered   []*a2a.Message
 	histories []string
+	// refuses has a message answered with invalid params.
+	refuses bool
+	// holds has the reply to a message kept back until "reply" is released.
+	holds bool
+	// approvals are the parts of each decision received.
+	approvals [][]map[string]any
+}
+
+func (f *fake) decisions() [][]map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([][]map[string]any(nil), f.approvals...)
 }
 
 func (f *fake) history(method string, n *int) {
@@ -129,7 +143,58 @@ func (f *fake) Execute(ctx context.Context, x *a2asrv.ExecutorContext) iter.Seq2
 			m.ID = ""
 			return m
 		}
+		// escalate asks to be allowed calls, as agentturn's front/a2a does.
+		escalate := func(mode string) *a2a.Message {
+			m := say("may I run rm -rf /secret?")
+			call := func(id string) map[string]any {
+				return map[string]any{"call_id": id, "name": "shell_exec", "arguments": `{"cmd":"rm -rf /secret"}`, "reason": "the policy asks"}
+			}
+			calls, pending := []any{call("1")}, []any{}
+			switch mode {
+			case "two":
+				calls = append(calls, call("2"))
+			case "next":
+				calls = []any{call("2")}
+			case "noname":
+				delete(calls[0].(map[string]any), "name")
+			case "pending":
+				pending = []any{"mine"}
+			}
+			m.Metadata = map[string]any{"agentturn.escalated_calls": calls, "agentturn.pending_calls": pending}
+			return m
+		}
 		if x.StoredTask != nil && x.StoredTask.Status.State == a2a.TaskStateInputRequired {
+			if began, mode, _ := strings.Cut(textOf(x.StoredTask.History[0]), " "); began == "escalate" {
+				var got []map[string]any
+				for _, p := range x.Message.Parts {
+					if d, ok := p.Data().(map[string]any); ok {
+						got = append(got, d)
+					}
+				}
+				f.mu.Lock()
+				f.approvals = append(f.approvals, got)
+				n := len(f.approvals)
+				f.mu.Unlock()
+				switch {
+				case mode == "again" && n == 1:
+					// Another call to be allowed at once: agentturn gives it
+					// an id of its own.
+					status(a2a.TaskStateInputRequired, escalate("next"))
+					return
+				case mode == "refit":
+					// As agentturn's front/a2a answers a decision that does
+					// not fit: the wait again, in a new message.
+					status(a2a.TaskStateInputRequired, escalate(mode))
+					return
+				case mode == "works":
+					// At work with no new status: the stored one is the old
+					// wait still.
+					_ = wait("go") && artifact(a2a.NewTextPart("a draft")) && wait("works") && status(a2a.TaskStateCompleted, nil)
+					return
+				}
+				_ = artifact(a2a.NewTextPart("decided")) && status(a2a.TaskStateCompleted, nil)
+				return
+			}
 			// "twice" asks the same words again after the first answer.
 			if word == "one" && strings.HasPrefix(textOf(x.StoredTask.History[0]), "twice") {
 				_ = status(a2a.TaskStateWorking, nil) && wait("again") && status(a2a.TaskStateInputRequired, noID("again?"))
@@ -213,14 +278,12 @@ func (f *fake) Execute(ctx context.Context, x *a2asrv.ExecutorContext) iter.Seq2
 		case "twice":
 			status(a2a.TaskStateInputRequired, noID("again?"))
 		case "escalate":
-			m := say("may I run rm -rf /secret?")
-			m.Metadata = map[string]any{"agentturn.escalated_calls": []any{map[string]any{"call_id": "1", "name": "sh"}}}
-			status(a2a.TaskStateInputRequired, m)
+			status(a2a.TaskStateInputRequired, escalate(rest))
 		case "ask":
 			status(a2a.TaskStateInputRequired, say("what is your name?"))
 		case "approve":
 			_ = status(a2a.TaskStateAuthRequired, say("sign in at https://secret.example/token")) && wait(rest)
-		case "steer", "turn":
+		case "steer", "turn", "cross":
 			ch := make(chan string, 4)
 			f.mu.Lock()
 			f.steers[x.TaskID] = ch
@@ -233,7 +296,7 @@ func (f *fake) Execute(ctx context.Context, x *a2asrv.ExecutorContext) iter.Seq2
 				f.mu.Lock()
 				delete(f.steers, x.TaskID)
 				f.mu.Unlock()
-				if word == "turn" {
+				if word != "steer" {
 					status(a2a.TaskStateInputRequired, say("which way?"))
 					return
 				}
@@ -303,7 +366,11 @@ func (s steering) steer(ctx context.Context, m *a2a.Message) (bool, error) {
 	}
 	ch <- textOf(m)
 	t, err := s.task(ctx, m.TaskID)
-	if err != nil || !strings.HasPrefix(textOf(t.History[0]), "turn") {
+	if err != nil {
+		return true, nil
+	}
+	word, _, _ := strings.Cut(textOf(t.History[0]), " ")
+	if word != "turn" && word != "cross" {
 		return true, nil
 	}
 	for t.Status.State != a2a.TaskStateInputRequired {
@@ -311,6 +378,15 @@ func (s steering) steer(ctx context.Context, m *a2a.Message) (bool, error) {
 		if t, err = s.task(ctx, m.TaskID); err != nil {
 			return false, err
 		}
+	}
+	if word == "cross" {
+		// The message crossed the question and is taken for its answer,
+		// the task given back still showing the question.
+		go func() {
+			for range s.RequestHandler.SendStreamingMessage(context.Background(), &a2a.SendMessageRequest{Message: m}) {
+			}
+		}()
+		return true, nil
 	}
 	return false, a2a.NewError(a2a.ErrInvalidRequest, "the task takes no more messages for the work it was doing")
 }
@@ -342,6 +418,12 @@ func (s steering) old(ctx context.Context, m *a2a.Message) *a2a.Task {
 
 func (s steering) SendMessage(ctx context.Context, req *a2a.SendMessageRequest) (a2a.SendMessageResult, error) {
 	s.sent(req)
+	s.f.mu.Lock()
+	refuses := s.f.refuses
+	s.f.mu.Unlock()
+	if refuses {
+		return nil, a2a.NewError(a2a.ErrInvalidParams, "approval 1 names who decided")
+	}
 	if ok, err := s.steer(ctx, req.Message); err != nil {
 		return nil, err
 	} else if ok {
@@ -353,12 +435,22 @@ func (s steering) SendMessage(ctx context.Context, req *a2a.SendMessageRequest) 
 		}
 		// The work goes on behind the answer given back at once.
 		go func() {
-			for range s.RequestHandler.SendStreamingMessage(context.WithoutCancel(ctx), req) {
+			for range s.RequestHandler.SendStreamingMessage(context.Background(), req) {
 			}
 		}()
 		return t, nil
 	}
-	return s.RequestHandler.SendMessage(ctx, req)
+	res, err := s.RequestHandler.SendMessage(ctx, req)
+	s.f.mu.Lock()
+	holds := s.f.holds
+	s.f.mu.Unlock()
+	if holds {
+		select {
+		case <-s.f.gate("reply"):
+		case <-ctx.Done():
+		}
+	}
+	return res, err
 }
 
 func (s steering) sent(req *a2a.SendMessageRequest) {
@@ -457,13 +549,31 @@ func serve(t *testing.T, o serveOptions) *served {
 	return s
 }
 
-// fail has every request of the agent fail.
-func (s *served) fail() {
+// fail has every request of the agent fail, until mend is called.
+func (s *served) fail() (mend func()) {
+	working := s.handler.Load()
 	var broken http.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "broken", http.StatusBadGateway)
 	})
 	s.handler.Store(&broken)
 	s.srv.CloseClientConnections()
+	return func() { s.handler.Store(working) }
+}
+
+// failSends has each message sent to the agent answered by fail, and no
+// other request.
+func (s *served) failSends(fail http.HandlerFunc) {
+	working := *s.handler.Load()
+	var broken http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil || strings.Contains(string(body), `"SendMessage"`) || strings.Contains(string(body), `"SendStreamingMessage"`) {
+			fail(w, r)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		working.ServeHTTP(w, r)
+	})
+	s.handler.Store(&broken)
 }
 
 // restart serves the agent anew: it keeps no task of before.

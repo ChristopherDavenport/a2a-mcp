@@ -22,6 +22,10 @@
 // extension, a message to a working task carries "agentturn.steer". An
 // input-required task whose message has "agentturn.escalated_calls" waits
 // for an approval, as an auth-required one does.
+//
+// A permission is not MCP's to carry. A harness that embeds the package
+// gives [Options.Approve] and decides there; to a model, and to every MCP
+// client, a task only waits or works.
 package a2amcp
 
 import (
@@ -47,8 +51,6 @@ const (
 	DefaultWait      = 2 * time.Minute
 	DefaultLostAfter = time.Hour
 
-	// maxPoll is the longest pause between two reads of a task.
-	maxPoll = 30 * time.Second
 	// maxID is the most bytes an id may have, the caller's or an agent's.
 	maxID = 256
 )
@@ -65,11 +67,21 @@ const (
 	// metaEscalated, on an input-required status message, lists calls the
 	// agent asks to be allowed.
 	metaEscalated = "agentturn.escalated_calls"
+	// metaPending, beside it, lists the calls of the caller's own tools the
+	// task waits on.
+	metaPending = "agentturn.pending_calls"
+	// approvalType is the "type" of a data part that decides one of the
+	// calls.
+	approvalType = "agentturn.approval"
 )
 
 // firstPoll is the first pause between two reads of a task that has no
 // stream, doubling after each. A test shortens it.
 var firstPoll = 500 * time.Millisecond
+
+// maxPoll is the longest pause between two reads of a task. A test shortens
+// it.
+var maxPoll = 30 * time.Second
 
 // noHistory asks for no history of a task: nothing here reads one.
 var noHistory = 0
@@ -87,6 +99,14 @@ type Options struct {
 	// LostAfter is how long reads of a followed task may fail before it is
 	// given up as lost; zero is [DefaultLostAfter].
 	LostAfter time.Duration
+	// Approve decides a call an agent's task waits to be allowed, one call at
+	// a time. It is the harness's: no model is asked and nothing of the call
+	// goes through MCP. While it has not returned the MCP task is working,
+	// and nothing bounds it; its context ends when the task no longer waits
+	// or the follow ends, and what it returns then is dropped. false is no
+	// decision: the task is left waiting and the MCP task ends saying so.
+	// With Approve nil every wait ends so.
+	Approve func(context.Context, Approval) (Decision, bool)
 }
 
 // Agents is a set of A2A agents by name, served to one caller.
@@ -182,6 +202,11 @@ func (a *Agents) Server() (*mcp.Server, error) {
 	}
 	a.server = s
 	return s, nil
+}
+
+// extended reports whether the card offers agentturn's extension.
+func (ag *agent) extended() bool {
+	return slices.ContainsFunc(ag.card.Capabilities.Extensions, func(e a2a.AgentExtension) bool { return e.URI == agentturnExtension })
 }
 
 // streams reports whether the card says the agent streams.

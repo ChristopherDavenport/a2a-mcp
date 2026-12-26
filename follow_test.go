@@ -13,7 +13,7 @@ import (
 )
 
 // The tests' agents answer at once.
-func init() { firstPoll = 10 * time.Millisecond }
+func init() { firstPoll, maxPoll = 10*time.Millisecond, 50*time.Millisecond }
 
 // A task is read by its stream and by the calls about it, so an older
 // reading may come after a newer one: it must not undo an end or a question.
@@ -71,5 +71,29 @@ func TestACancelledCallIsNotSaidToHaveWaited(t *testing.T) {
 	_, err = f.open(ctx, sendRequest(msg))
 	if err == nil || strings.Contains(err.Error(), "within") || !strings.Contains(err.Error(), "cancelled") {
 		t.Errorf("err: %v", err)
+	}
+}
+
+// The decided calls are not asked about again: the status that was decided is
+// an older reading, and another one with the same calls is a refusal.
+func TestDecidedCallsSeenAgain(t *testing.T) {
+	wait := func(id string) a2a.TaskStatus {
+		calls := map[string]any{metaEscalated: []any{map[string]any{"call_id": "1", "name": "shell"}}}
+		return a2a.TaskStatus{State: a2a.TaskStateInputRequired, Message: &a2a.Message{ID: id, Metadata: calls}}
+	}
+	asks := func(context.Context, Approval) (Decision, bool) {
+		t.Error("asked again")
+		return Decision{}, false
+	}
+	f := newFollow(&agent{set: New(Options{Approve: asks}), alive: context.Background()}, nil)
+	f.live(context.Background())
+	decided := wait("m")
+	f.decided = &decided
+	f.absorb(&a2a.Task{ID: "t", Status: a2a.TaskStatus{State: a2a.TaskStateWorking}})
+	if f.absorb(&a2a.Task{ID: "t", Status: wait("m")}) || f.task.Status.State != a2a.TaskStateWorking {
+		t.Errorf("an older reading: the task is %s, lost %q", f.task.Status.State, f.lost)
+	}
+	if !f.absorb(&a2a.Task{ID: "t", Status: wait("n")}) || f.lost != lostRefused {
+		t.Errorf("the wait again: lost %q", f.lost)
 	}
 }
