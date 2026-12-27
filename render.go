@@ -364,11 +364,12 @@ func brief(text string) string {
 	return strconv.Quote(s)
 }
 
-// firstLine is the first line of text that is not blank.
+// firstLine is the first line of text that is not blank, which holds no more of
+// text than that: a follow keeps it as long as its task.
 func firstLine(text string) string {
 	for s := range strings.SplitSeq(lineBreaks.Replace(text), "\n") {
 		if s = strings.TrimSpace(s); s != "" {
-			return s
+			return strings.Clone(s)
 		}
 	}
 	return ""

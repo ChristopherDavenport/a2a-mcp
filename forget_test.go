@@ -139,7 +139,11 @@ func TestAForgottenAgentIsHeldByNothing(t *testing.T) {
 			eventually(t, "the client and the metadata's function are freed", func() bool { runtime.GC(); return freed.Load() == 2 })
 			if tc.input != "" {
 				// Another client reads it from the server.
-				want(t, outcome(t, r.connect().found(res.Task.ID())), `agent "held"`, tc.want)
+				found := r.connect().found(res.Task.ID())
+				want(t, outcome(t, found), `agent "held"`, tc.want)
+				if about := agenttool.AboutOf(found); about != "held: "+tc.input {
+					t.Errorf("the task says it is about %q", about)
+				}
 			}
 		})
 	}
