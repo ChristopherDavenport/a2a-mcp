@@ -88,9 +88,11 @@ type follow struct {
 	left  int
 	// about is the first line of the message that began the stretch, "" when it
 	// is not known. last is what the agent said last while working, progress and
-	// artifacts too, brief, lastKey names it and lastAt is when it was heard.
+	// artifacts too, brief, lastKey names it and lastAt is when it was said, zero
+	// when that is not known. read is set once anything of the task was.
 	about, last, lastKey string
 	lastAt               time.Time
+	read                 bool
 	// held is an artifact that is whole and not told: only one the task goes
 	// on after is, which telling, a timer, waits to see.
 	held    *a2a.Artifact
@@ -405,14 +407,6 @@ func (f *follow) absorb(ev a2a.Event) bool {
 	switch e := ev.(type) {
 	case *a2a.Task:
 		f.task.Artifacts = slices.Clone(e.Artifacts)
-		if f.about == "" {
-			// Found again: the task may tell what it was asked.
-			for _, m := range e.History {
-				if m != nil && m.Role == a2a.MessageRoleUser {
-					f.about = firstLine(partsText(m.Parts, "\n", nil))
-				}
-			}
-		}
 		f.status(e.Status)
 	case *a2a.TaskStatusUpdateEvent:
 		f.status(e.Status)
@@ -421,7 +415,7 @@ func (f *follow) absorb(ev a2a.Event) bool {
 	case *a2a.Message:
 		f.say(e)
 	}
-	f.updated = time.Now()
+	f.updated, f.read = time.Now(), true
 	f.askLocked()
 	return f.over || f.restsLocked()
 }
@@ -448,7 +442,8 @@ func (f *follow) status(s a2a.TaskStatus) {
 	}
 	if s.State == a2a.TaskStateWorking && s.Message != nil {
 		if s.Message.Metadata[metaHeld] == nil {
-			f.spoke(cmp.Or(s.Message.ID, digest(partsText(s.Message.Parts, "\n", nil))), partsText(s.Message.Parts, "\n", nil))
+			text := partsText(s.Message.Parts, "\n", nil)
+			f.spoke(cmp.Or(s.Message.ID, digest(text)), text, s.Timestamp)
 		}
 		if said, _ := s.Message.Metadata[metaMessage].(bool); said {
 			f.say(s.Message)
@@ -478,7 +473,7 @@ func (f *follow) say(m *a2a.Message) {
 		return
 	}
 	f.heard = key
-	f.spoke(key, text)
+	f.spoke(key, text, nil)
 	f.tell()
 	origin := originIn(m.Metadata)
 	f.emit(MessageEvent, key, map[string]any{"text": text}, origin)
@@ -489,11 +484,20 @@ func (f *follow) say(m *a2a.Message) {
 	}
 }
 
-// spoke keeps text, named by key, as what the agent said last. One read again is
-// as old as it was.
-func (f *follow) spoke(key, text string) {
-	if text = brief(text); text != "" && key != f.lastKey {
-		f.last, f.lastKey, f.lastAt = text, key, time.Now()
+// spoke keeps text, named by key, as what the agent said last, at the time it gives.
+// Without one it is said as it is heard, but for words that were there when the
+// task was first read: how old those are is not known. One read again is as old as
+// it was.
+func (f *follow) spoke(key, text string, at *time.Time) {
+	if text = brief(text); text == "" || key == f.lastKey {
+		return
+	}
+	f.last, f.lastKey, f.lastAt = text, key, time.Time{}
+	switch {
+	case at != nil:
+		f.lastAt = *at
+	case f.read:
+		f.lastAt = time.Now()
 	}
 }
 
@@ -515,7 +519,7 @@ func (f *follow) artifact(e *a2a.TaskArtifactUpdateEvent) {
 	}
 	if e.LastChunk {
 		f.tell()
-		f.spoke(string(art.ID), partsText(art.Parts, "", nil))
+		f.spoke(string(art.ID), partsText(art.Parts, "", nil), nil)
 		f.held = &art
 		f.telling = time.AfterFunc(f.agent.set.tellAfter, func() {
 			f.mu.Lock()
@@ -743,8 +747,8 @@ func (f *follow) State(context.Context) (agenttool.TaskState, error) {
 }
 
 // About implements agenttool.TaskAbout: the agent's name and what it was sent, or
-// nothing for a task found again that does not hold it. The client has its call,
-// which says more than a name.
+// nothing for a task found again. The client has its call, which says more than a
+// name.
 func (f *follow) About() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -774,7 +778,11 @@ func (f *follow) where(now time.Time) string {
 		add("not read yet")
 	default:
 		if f.last != "" {
-			add("said " + ago(now.Sub(f.lastAt)) + ": " + f.last)
+			when := ""
+			if !f.lastAt.IsZero() {
+				when = " " + ago(now.Sub(f.lastAt))
+			}
+			add("said" + when + ": " + f.last)
 		}
 		if approval(f.task.Status) {
 			add("it waits for an approval")

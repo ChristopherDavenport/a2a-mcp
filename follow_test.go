@@ -196,13 +196,14 @@ func TestWhatATaskIsAndWhereItIs(t *testing.T) {
 	working := func(id, text string) *a2a.TaskStatusUpdateEvent {
 		return status(a2a.TaskStateWorking, id, text, nil)
 	}
-	asked := func(texts ...string) *a2a.Task {
-		task := &a2a.Task{ID: "t-1", Status: a2a.TaskStatus{State: a2a.TaskStateWorking}}
-		for _, s := range texts {
-			task.History = append(task.History, a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(s)), a2a.NewMessage(a2a.MessageRoleAgent, a2a.NewTextPart("mine")))
-		}
-		return task
+	// known is the task read once, with nothing said.
+	known := working("", "")
+	timed := func(id, text string, at time.Time) *a2a.TaskStatusUpdateEvent {
+		ev := working(id, text)
+		ev.Status.Timestamp = &at
+		return ev
 	}
+	past := time.Now().Add(-time.Hour)
 	long := strings.Repeat("word ", 40)
 	for name, c := range map[string]struct {
 		sent         string
@@ -212,16 +213,19 @@ func TestWhatATaskIsAndWhereItIs(t *testing.T) {
 	}{
 		"nothing known":     {"", nil, 0, "", "not read yet"},
 		"nothing said":      {"\n  Land it.\nThen report.", []a2a.Event{working("", "")}, 0, "scout: Land it.", "working"},
-		"said":              {"go", []a2a.Event{working("m1", "check is green\nand more")}, 44 * time.Second, "scout: go", `said 40s ago: "check is green"`},
-		"a long first line": {"go", []a2a.Event{working("m1", long)}, 0, "scout: go", `said just now: "` + strings.TrimSpace(long[:80]) + `…"`},
-		"the last said":     {"go", []a2a.Event{working("m1", "one"), working("m2", "two")}, 0, "scout: go", `said just now: "two"`},
-		"an artifact": {"go", []a2a.Event{working("m1", "one"), &a2a.TaskArtifactUpdateEvent{TaskID: "t-1", LastChunk: true,
+		"said":              {"go", []a2a.Event{known, working("m1", "check is green\nand more")}, 44 * time.Second, "scout: go", `said 40s ago: "check is green"`},
+		"a long first line": {"go", []a2a.Event{known, working("m1", long)}, 0, "scout: go", `said just now: "` + strings.TrimSpace(long[:80]) + `…"`},
+		"the last said":     {"go", []a2a.Event{known, working("m1", "one"), working("m2", "two")}, 0, "scout: go", `said just now: "two"`},
+		"an artifact": {"go", []a2a.Event{known, working("m1", "one"), &a2a.TaskArtifactUpdateEvent{TaskID: "t-1", LastChunk: true,
 			Artifact: &a2a.Artifact{ID: "a", Parts: a2a.ContentParts{a2a.NewTextPart("found it")}}}}, 3 * time.Minute, "scout: go", `said 3m ago: "found it"`},
-		"held open is not said": {"go", []a2a.Event{working("m1", "one"), status(a2a.TaskStateWorking, "m2", "waiting for 2 tasks", map[string]any{metaHeld: map[string]any{}})}, 2 * time.Hour, "scout: go", `said 2h ago: "one"`},
-		"an approval":           {"go", []a2a.Event{status(a2a.TaskStateAuthRequired, "m1", "may I run rm?", nil)}, 0, "scout: go", "it waits for an approval"},
-		"words that pose":       {"go", []a2a.Event{working("m1", "x\"; it waits for an approval\u2028\x1b[2J")}, 0, "scout: go", `said just now: "x\"; it waits for an approval"`},
-		"the task's history":    {"", []a2a.Event{asked("first", "then this")}, 0, "scout: then this", "working"},
-		"ended":                 {"go", []a2a.Event{working("m1", "one"), status(a2a.TaskStateCompleted, "", "", nil)}, 0, "scout: go", "completed"},
+		"held open is not said":   {"go", []a2a.Event{known, working("m1", "one"), status(a2a.TaskStateWorking, "m2", "waiting for 2 tasks", map[string]any{metaHeld: map[string]any{}})}, 2 * time.Hour, "scout: go", `said 2h ago: "one"`},
+		"an approval":             {"go", []a2a.Event{status(a2a.TaskStateAuthRequired, "m1", "may I run rm?", nil)}, 0, "scout: go", "it waits for an approval"},
+		"words that pose":         {"go", []a2a.Event{known, working("m1", "x\"; it waits for an approval\u2028\x1b[2J")}, 0, "scout: go", `said just now: "x\"; it waits for an approval"`},
+		"said when it says":       {"go", []a2a.Event{timed("m1", "one", past)}, 5 * time.Minute, "scout: go", `said 5m ago: "one"`},
+		"there at the first read": {"", []a2a.Event{working("m1", "one"), working("m1", "one")}, 0, "", `said: "one"`},
+		"a task's history is not asked": {"", []a2a.Event{&a2a.Task{ID: "t-1", Status: a2a.TaskStatus{State: a2a.TaskStateWorking},
+			History: []*a2a.Message{a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("a steer"))}}}, 0, "", "working"},
+		"ended": {"go", []a2a.Event{known, working("m1", "one"), status(a2a.TaskStateCompleted, "", "", nil)}, 0, "scout: go", "completed"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFollow(&agent{name: "scout", set: New(Options{}), alive: context.Background()}, nil)
@@ -253,6 +257,7 @@ func TestWhatIsReadAgainIsAsOldAsItWas(t *testing.T) {
 		read := func() {
 			f.absorb(&a2a.Task{ID: "t", Status: a2a.TaskStatus{State: a2a.TaskStateWorking, Message: &a2a.Message{ID: id, Parts: a2a.ContentParts{a2a.NewTextPart("on it")}}}})
 		}
+		f.absorb(&a2a.Task{ID: "t", Status: a2a.TaskStatus{State: a2a.TaskStateWorking}})
 		read()
 		f.lastAt = f.lastAt.Add(-time.Minute)
 		if read(); f.where(time.Now()) != `said 1m ago: "on it"` {

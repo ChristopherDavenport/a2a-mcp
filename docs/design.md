@@ -67,9 +67,10 @@ task says two things in their place. What it is, fixed (agenttool's `TaskAbout`)
 the agent's name and the first line of what was sent. And where it is, its status
 message: the last thing the agent said, progress included, quoted, with how long
 ago that was. The age moves in steps, since a client may take a new message for
-news. A follow found again after a restart sent nothing and asks for no history:
-it says what the task is about only when the task it reads holds that. The client
-has its call, which does.
+news. It is counted from the time the agent gives with its status; words with no
+time that were there when the task was first read are given without an age. A
+follow found again after a restart sent nothing, so it does not say what the task
+is about. The client has its call, which does.
 
 ## Whom a call reached is beside the result
 
