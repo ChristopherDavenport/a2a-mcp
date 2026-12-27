@@ -723,12 +723,14 @@ func (f *follow) State(context.Context) (agenttool.TaskState, error) {
 	return st, nil
 }
 
-// About implements agenttool.TaskAbout: the agent's name and what it was sent.
+// About implements agenttool.TaskAbout: the agent's name and what it was sent, or
+// nothing for a task found again that does not hold it. The client has its call,
+// which says more than a name.
 func (f *follow) About() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.about == "" {
-		return f.agent.name
+		return ""
 	}
 	return f.agent.name + ": " + f.about
 }

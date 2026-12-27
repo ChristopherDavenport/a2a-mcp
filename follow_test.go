@@ -210,7 +210,7 @@ func TestWhatATaskIsAndWhereItIs(t *testing.T) {
 		later        time.Duration
 		about, where string
 	}{
-		"nothing known":     {"", nil, 0, "scout", "not read yet"},
+		"nothing known":     {"", nil, 0, "", "not read yet"},
 		"nothing said":      {"\n  Land it.\nThen report.", []a2a.Event{working("", "")}, 0, "scout: Land it.", "working"},
 		"said":              {"go", []a2a.Event{working("m1", "check is green\nand more")}, 44 * time.Second, "scout: go", `said 40s ago: "check is green"`},
 		"a long first line": {"go", []a2a.Event{working("m1", long)}, 0, "scout: go", `said just now: "` + strings.TrimSpace(long[:80]) + `…"`},
