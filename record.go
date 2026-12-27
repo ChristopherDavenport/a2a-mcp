@@ -45,12 +45,15 @@ const (
 // with Cancel: an agent_cancel's, and that of an MCP task that ends cancelled
 // because its client cancelled it.
 //
-// Every event has one, since each gives an agent's words: whose they are, by
-// URL, Task and Context, whether or not the agent said where it wrote them.
+// An event and an agent_read's result have one that says whose words they give, by
+// URL, Task and Context, since they are of no call that began the work. So has the
+// answer of an agent that refused an agent_read or an agent_cancel, without the
+// Context.
 //
 // The record of a result or an event that gives an agent's words has the Origins
-// the agent gave with them. An agent_read's, and that of the end of an MCP task,
-// has nothing else beside the ids, and is there only when there are some.
+// the agent gave with them. That of the end of an MCP task has nothing else beside
+// the ids, and is there only when there are some: the end is the agent_send's that
+// began it, which said whom it reached.
 type Reached struct {
 	// URL is the endpoint the agent's client was made for, never a name the
 	// agent gives itself: empty when the client given to [Agents.Add] is of
@@ -80,6 +83,14 @@ func (Reached) RecordNS() string { return ReachedNS }
 func (ag *agent) took(res agenttool.Result, task a2a.TaskID, contextID string) agenttool.Result {
 	r, _ := res.Details.(Reached)
 	r.Relation = RelationSubsession
+	res.Details = r
+	return ag.told(res, task, contextID)
+}
+
+// words is res, which gives the agent's words of a task to a call that did not
+// begin its work, with a record that says whose they are.
+func (ag *agent) words(res agenttool.Result, task a2a.TaskID, contextID string) agenttool.Result {
+	r, _ := res.Details.(Reached)
 	res.Details = r
 	return ag.told(res, task, contextID)
 }

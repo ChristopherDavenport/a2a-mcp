@@ -178,10 +178,10 @@ calls: `{url, task, context, relation}`, as JSON under the namespace
 `a2a-mcp:reached`, in `_meta` under
 `io.github.christopherdavenport.agenttool/record`. `agent_send` has it when the
 agent took the message, and `agent_cancel`, with `cancel` in place of
-`relation`, when it took the cancel. Every event has one, naming the agent, the
-task and the context its words are of. A result or an event that gives an agent's
-words has the `origins` the agent sent with them. No model reads `_meta`. `Reached`
-documents it.
+`relation`, when it took the cancel. Every event and every `agent_read` has
+one, naming the agent, the task and the context its words are of. A result or an
+event that gives an agent's words has the `origins` the agent sent with them. No
+model reads `_meta`. `Reached` documents it.
 
 A Go host that connects with agenttool's `mcpclient` asks for the record, or
 gets none, of a result, a task's end or an event:

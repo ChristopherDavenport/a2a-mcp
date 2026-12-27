@@ -98,8 +98,6 @@ func TestNoRecordOfAMessageNotTaken(t *testing.T) {
 		"to an ended task":    s.send("more", fmt.Sprintf(`"task":%q`, task)),
 		"to an unknown task":  s.send("more", `"task":"nothing"`),
 		"refused":             s.send("faster", fmt.Sprintf(`"task":%q`, working)),
-		"a read":              s.task("agent_read", task),
-		"a cancel not taken":  s.task("agent_cancel", task),
 		"the list of agents":  s.call("agents", `{}`),
 		"a send to no agent":  s.call("agent_send", `{"agent":"nobody","input":"x"}`),
 		"an unknown argument": s.call("agent_send", `{"agent":"fake","input":"x","conversation":"y"}`),
@@ -255,8 +253,8 @@ func TestAnAgentsOriginsComeBesideItsWords(t *testing.T) {
 }
 
 // An event says whose words it gives though the agent, as one elsewhere, says
-// nothing of where it wrote them; a result that gives the same words has no
-// record for them.
+// nothing of where it wrote them. So does an agent_read, whose call began none of
+// the work; the end of the work is the send's that did, and has no record.
 func TestAnEventSaysWhoseWordsItGives(t *testing.T) {
 	for name, so := range map[string]serveOptions{"1.0": {}, "0.3": {v03: true}} {
 		t.Run(name, func(t *testing.T) {
@@ -277,10 +275,36 @@ func TestAnEventSaysWhoseWordsItGives(t *testing.T) {
 			if got := reached(t, *end(t, res).Result); got != nil {
 				t.Errorf("the end's record %+v", got)
 			}
-			if got := reached(t, s.task("agent_read", task)); got != nil {
-				t.Errorf("agent_read's record %+v", got)
+			want := a2amcp.Reached{URL: r.agent.srv.URL, Task: task, Context: contextID}
+			if got := reached(t, s.task("agent_read", task)); got == nil || !reflect.DeepEqual(*got, want) {
+				t.Errorf("agent_read's record %+v, want %+v", got, want)
 			}
 		})
+	}
+}
+
+// What an agent answers in place of the task it was asked about is its words too;
+// an agent that cannot be reached said none.
+func TestARefusedReadSaysWhoRefusedIt(t *testing.T) {
+	r := newRig(t, a2amcp.Options{}, serveOptions{})
+	s := r.connect()
+	first := s.send("echo x", "")
+	ended(t, first)
+	task, _ := ids(t, first)
+	for what, res := range map[string]agenttool.Result{
+		"a read of no task": s.task("agent_read", "nothing"),
+		"a cancel of one":   s.task("agent_cancel", "nothing"),
+	} {
+		if got := reached(t, res); got == nil || !res.IsError || !reflect.DeepEqual(*got, a2amcp.Reached{URL: r.agent.srv.URL, Task: "nothing"}) {
+			t.Errorf("%s: record %+v", what, got)
+		}
+	}
+	if got := reached(t, s.task("agent_cancel", task)); got == nil || !reflect.DeepEqual(*got, a2amcp.Reached{URL: r.agent.srv.URL, Task: task}) {
+		t.Errorf("a cancel not taken: record %+v", got)
+	}
+	r.agent.srv.Close()
+	if res := s.task("agent_read", task); !res.IsError || reached(t, res) != nil {
+		t.Errorf("an agent that is gone: %+v", res)
 	}
 }
 

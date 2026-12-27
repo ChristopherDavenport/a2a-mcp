@@ -276,9 +276,19 @@ func (a *Agents) read(ctx context.Context, args taskArgs) (agenttool.Result, err
 	t, err := ag.get(ctx, id)
 	ag.learned(id, t, err)
 	if err != nil {
-		return refused(ag.name, id, "", "", err), nil
+		return ag.unread(id, "", err), nil
 	}
-	return ag.told(taskResult(ag.name, t, nil, 0, nil), t.ID, t.ContextID), nil
+	return ag.words(taskResult(ag.name, t, nil, 0, nil), t.ID, t.ContextID), nil
+}
+
+// unread is the result of a read or a cancel of the task that failed, with what,
+// the server's words. The agent's own, when it answered, say whose they are.
+func (ag *agent) unread(id a2a.TaskID, what string, err error) agenttool.Result {
+	res := refused(ag.name, id, "", what, err)
+	if answered(err) {
+		res = ag.words(res, id, "")
+	}
+	return res
 }
 
 func (a *Agents) cancel(ctx context.Context, args taskArgs) (agenttool.Result, error) {
@@ -288,7 +298,7 @@ func (a *Agents) cancel(ctx context.Context, args taskArgs) (agenttool.Result, e
 	}
 	t, err := ag.cancel(ctx, id)
 	if err != nil {
-		return refused(ag.name, id, "", "The task was not cancelled.", err), nil
+		return ag.unread(id, "The task was not cancelled.", err), nil
 	}
 	res := agenttool.Text(line(ag.name, t.ID, stateWord(t.Status.State), t.ContextID) + "\nThe agent took the cancel; the state is what it says.")
 	res.Details = Reached{URL: ag.url, Task: string(t.ID), Context: t.ContextID, Cancel: CancelSent}
