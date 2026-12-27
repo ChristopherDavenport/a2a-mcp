@@ -199,7 +199,9 @@ func (ag *agent) addressed(ctx context.Context, msg *a2a.Message) *a2a.Message {
 
 // Add adds an agent under name, reached through client and described by
 // card, which are a2a-go/v2's: a caller is tied to that major version. It may
-// be called while serving. Package connect makes both from a URL.
+// be called while serving. Package connect makes both from a URL. A client that
+// holds no card, made from an endpoint alone, holds this one afterwards when it
+// lists that endpoint, and the client's interceptors are given it with a call.
 func (a *Agents) Add(name string, client *a2aclient.Client, card *a2a.AgentCard, opts ...AgentOption) error {
 	if name == "" || len(name) > maxID {
 		return fmt.Errorf("a2amcp: an agent's name has 1 to %d bytes", maxID)

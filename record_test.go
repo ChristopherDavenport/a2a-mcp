@@ -158,11 +158,16 @@ func TestTheEndpointIsTheClients(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cardless, err := a2aclient.NewFromEndpoints(context.Background(), r.agent.card.SupportedInterfaces)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name, tc := range map[string]struct {
 		client *a2aclient.Client
 		card   *a2a.AgentCard
 		url    string
 	}{
+		"neither":  {cardless, &unlisted, ""},
 		"listed":   {client, &listed, r.agent.srv.URL},
 		"no card":  {bare, &listed, r.agent.srv.URL},
 		"unlisted": {client, &unlisted, ""},
@@ -180,6 +185,12 @@ func TestTheEndpointIsTheClients(t *testing.T) {
 	}
 	if client.Card() != r.agent.card {
 		t.Error("the client's card was changed")
+	}
+	if bare.Card() != &listed {
+		t.Errorf("the client that had no card holds %+v, not the one it was added with", bare.Card())
+	}
+	if cardless.Card() != nil {
+		t.Errorf("a client was given a card that does not list its endpoint: %+v", cardless.Card())
 	}
 }
 

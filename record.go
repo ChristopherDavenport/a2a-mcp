@@ -134,7 +134,10 @@ func (f *follow) originMeta(origin json.RawMessage) map[string]any {
 // endpoint is the URL the client sends to, of those card lists, "" for none.
 // a2a-go tells it to no one but a call's interceptors, which are fixed when the
 // client is made; but a client takes a new card only when that lists its
-// endpoint, so it is asked about each. The card it had is given back.
+// endpoint, so it is asked about each. The card it had is given back. A client
+// that had none keeps card, since none can be taken away again; it is then as
+// one made from card is, and of no other effect here: whether to stream is
+// asked of the agent's card before the client's.
 func endpoint(client *a2aclient.Client, card *a2a.AgentCard) string {
 	had := client.Card()
 	if had == nil {
