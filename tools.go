@@ -188,7 +188,7 @@ func fileParts(files []fileArg) (parts []*a2a.Part, err error) {
 // follows the task the agent names.
 func (ag *agent) begin(ctx context.Context, msg *a2a.Message, asked *a2a.TaskStatus) (agenttool.Result, error) {
 	f := newFollow(ag, asked)
-	reply, err := f.open(ctx, sendRequest(msg))
+	reply, err := f.open(ctx, sendRequest(ag.addressed(ctx, msg)))
 	switch {
 	case err != nil:
 		return ag.untaken(msg, err), nil
@@ -205,7 +205,7 @@ func (ag *agent) begin(ctx context.Context, msg *a2a.Message, asked *a2a.TaskSta
 func (ag *agent) join(ctx context.Context, f *follow, msg *a2a.Message) (agenttool.Result, error) {
 	sctx, cancel := context.WithTimeout(ctx, ag.set.opts.Wait)
 	defer cancel()
-	res, err := ag.client.SendMessage(sctx, sendRequest(msg))
+	res, err := ag.client.SendMessage(sctx, sendRequest(ag.addressed(ctx, msg)))
 	if err != nil {
 		return ag.untaken(msg, err), nil
 	}
@@ -278,7 +278,7 @@ func (a *Agents) read(ctx context.Context, args taskArgs) (agenttool.Result, err
 	if err != nil {
 		return refused(ag.name, id, "", "", err), nil
 	}
-	return taskResult(ag.name, t, nil, 0, nil), nil
+	return ag.told(taskResult(ag.name, t, nil, 0, nil), t.ID, t.ContextID), nil
 }
 
 func (a *Agents) cancel(ctx context.Context, args taskArgs) (agenttool.Result, error) {

@@ -55,6 +55,8 @@ func marked(text string) string {
 type page struct {
 	lines []string
 	files []openresponses.Content
+	// origins are those of the agent's words on the page.
+	origins []json.RawMessage
 }
 
 // note adds words of the server's own.
@@ -133,6 +135,9 @@ func (p *page) result(isError bool) agenttool.Result {
 		res = agenttool.Parts(append([]openresponses.Content{&openresponses.InputText{Text: p.words()}}, p.files...)...)
 	}
 	res.IsError = isError
+	if len(p.origins) > 0 {
+		res.Details = Reached{Origins: p.origins}
+	}
 	return res
 }
 
@@ -184,7 +189,7 @@ func short(t *a2a.Task) (words, partial string, none bool) {
 // taskResult is a task as a result says it: said is what the agent said
 // while it worked but for the first messages, left in number, and came reports
 // an artifact the client gets as an event.
-func taskResult(agent string, t *a2a.Task, said []string, left int, came func(*a2a.Artifact) bool) agenttool.Result {
+func taskResult(agent string, t *a2a.Task, said []saying, left int, came func(*a2a.Artifact) bool) agenttool.Result {
 	had := func(a *a2a.Artifact) bool { return came != nil && came(a) }
 	var p page
 	p.note(line(agent, t.ID, stateWord(t.Status.State), t.ContextID))
@@ -195,13 +200,17 @@ func taskResult(agent string, t *a2a.Task, said []string, left int, came func(*a
 		}
 		p.note(head)
 		for _, s := range said {
-			p.quote(s)
+			p.quote(s.text)
+			p.from(s.origin)
 		}
 	}
 	words, partial, none := short(t)
 	p.note(words)
 	p.quote(partial)
 	status := t.Status.Message
+	if partial != "" {
+		p.from(originIn(status.Metadata))
+	}
 	// last reports an artifact that holds the agent's last words too.
 	last := func(a *a2a.Artifact) bool {
 		return t.Status.State.Terminal() && status != nil && len(status.Parts) > 0 && !hasFile(status.Parts) &&
@@ -215,12 +224,14 @@ func taskResult(agent string, t *a2a.Task, said []string, left int, came func(*a
 	case t.Status.State == a2a.TaskStateInputRequired:
 		p.note("It asks, and waits for an answer (" + toolSend + " with this task):")
 		p.parts(status.Parts, "\n")
+		p.from(originIn(status.Metadata))
 	case len(status.Parts) == 0:
 	case slices.ContainsFunc(t.Artifacts, last):
 		// They are quoted there, or come as its event.
 	default:
 		p.note("It says:")
 		p.parts(status.Parts, "\n")
+		p.from(originIn(status.Metadata))
 	}
 	for _, a := range t.Artifacts {
 		head := "artifact " + strconv.Quote(string(a.ID))
@@ -237,6 +248,7 @@ func taskResult(agent string, t *a2a.Task, said []string, left int, came func(*a
 		}
 		p.note(head)
 		p.parts(a.Parts, "")
+		p.from(originIn(a.Metadata))
 	}
 	return p.result(false)
 }
@@ -260,6 +272,7 @@ func replyResult(agent string, task a2a.TaskID, m *a2a.Message) agenttool.Result
 	p.note(line(agent, task, "answered", m.ContextID))
 	p.note("It answered with a message:")
 	p.parts(m.Parts, "\n")
+	p.from(originIn(m.Metadata))
 	if task == "" && m.ContextID == "" {
 		p.note("Nothing continues this.")
 	}

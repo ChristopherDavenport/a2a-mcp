@@ -5,7 +5,11 @@ package a2amcp
 // reads.
 
 import (
+	"encoding/json"
+	"slices"
+
 	"github.com/ChristopherDavenport/agenttool"
+	"github.com/ChristopherDavenport/agenttool/mcpserver"
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aclient"
 )
@@ -21,6 +25,12 @@ const (
 	CancelSent = "sent"
 )
 
+// The most bytes an origin has as JSON, and the most origins of one record.
+const (
+	maxOrigin  = 512
+	maxOrigins = 64
+)
+
 // Reached is the record beside a result: the agent the call reached, in A2A's
 // own terms. Its JSON is the contract, for any harness. It crosses MCP as
 // agenttool's mcpserver sends a record: {"ns": ReachedNS, "data": the JSON as a
@@ -32,6 +42,10 @@ const (
 // known whether the agent took it, has none. A cancel the agent took has one
 // with Cancel: an agent_cancel's, and that of an MCP task that ends cancelled
 // because its client cancelled it.
+//
+// The record of a result or an event that gives an agent's words has the Origins
+// the agent gave with them, which is all an agent_read's has beside the ids, and
+// the end of an MCP task's.
 type Reached struct {
 	// URL is the endpoint the agent's client was made for, never a name the
 	// agent gives itself: empty when the client given to [Agents.Add] is of
@@ -45,6 +59,12 @@ type Reached struct {
 	Relation string `json:"relation,omitempty"`
 	// Cancel is [CancelSent] or empty.
 	Cancel string `json:"cancel,omitempty"`
+	// Origins say where the agent wrote the words, by its own word: what a
+	// message or an artifact of its has under "agentturn.origin", each once and
+	// as it came. They are not read here, and no result or event says one to a
+	// model. One that is no JSON object, or over 512 bytes, is left out, and so
+	// is any past the first 64.
+	Origins []json.RawMessage `json:"origins,omitempty"`
 }
 
 // RecordNS implements agenttool.Recordable.
@@ -53,8 +73,60 @@ func (Reached) RecordNS() string { return ReachedNS }
 // took is res as the result of a message the agent took, on task when there is
 // one.
 func (ag *agent) took(res agenttool.Result, task a2a.TaskID, contextID string) agenttool.Result {
-	res.Details = Reached{URL: ag.url, Task: string(task), Context: contextID, Relation: RelationSubsession}
+	r, _ := res.Details.(Reached)
+	r.Relation = RelationSubsession
+	res.Details = r
+	return ag.told(res, task, contextID)
+}
+
+// told is res, its record, where it has one, saying whose words res gives.
+func (ag *agent) told(res agenttool.Result, task a2a.TaskID, contextID string) agenttool.Result {
+	if r, ok := res.Details.(Reached); ok {
+		r.URL, r.Task, r.Context = ag.url, string(task), contextID
+		res.Details = r
+	}
 	return res
+}
+
+// saying is something an agent said, with its origin, nil for none.
+type saying struct {
+	text   string
+	origin json.RawMessage
+}
+
+// originIn is the origin in the metadata of a message or an artifact, nil for
+// none that is passed on.
+func originIn(meta map[string]any) json.RawMessage {
+	o, ok := meta[metaOrigin].(map[string]any)
+	if !ok {
+		return nil
+	}
+	raw, err := json.Marshal(o)
+	if err != nil || len(raw) > maxOrigin {
+		return nil
+	}
+	return raw
+}
+
+// from adds the origin of words that are on the page.
+func (p *page) from(origin json.RawMessage) {
+	has := func(o json.RawMessage) bool { return string(o) == string(origin) }
+	if origin != nil && len(p.origins) < maxOrigins && !slices.ContainsFunc(p.origins, has) {
+		p.origins = append(p.origins, origin)
+	}
+}
+
+// originMeta is an event's _meta, the record of whose words it gives, nil for
+// words with no origin. f.mu is held.
+func (f *follow) originMeta(origin json.RawMessage) map[string]any {
+	if origin == nil {
+		return nil
+	}
+	data, err := json.Marshal(Reached{URL: f.agent.url, Task: string(f.task.ID), Context: f.task.ContextID, Origins: []json.RawMessage{origin}})
+	if err != nil {
+		return nil
+	}
+	return map[string]any{mcpserver.RecordMetaKey: map[string]any{"ns": ReachedNS, "data": string(data)}}
 }
 
 // endpoint is the URL the client sends to, of those card lists, "" for none.

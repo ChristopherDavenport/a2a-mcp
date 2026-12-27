@@ -80,7 +80,7 @@ type follow struct {
 	decided *a2a.TaskStatus
 	// said is what the agent said while working, heard naming the last, and
 	// left counts the first ones, no longer in said.
-	said  []string
+	said  []saying
 	heard string
 	left  int
 	// held is an artifact that is whole and not told: only one the task goes
@@ -452,8 +452,9 @@ func (f *follow) say(m *a2a.Message) {
 	}
 	f.heard = key
 	f.tell()
-	f.emit(MessageEvent, key, map[string]any{"text": text})
-	f.said = append(f.said, text)
+	origin := originIn(m.Metadata)
+	f.emit(MessageEvent, key, map[string]any{"text": text}, origin)
+	f.said = append(f.said, saying{text, origin})
 	if len(f.said) > maxSaid {
 		f.said = f.said[1:]
 		f.left++
@@ -499,7 +500,7 @@ func (f *follow) tell() {
 	f.held = nil
 	text := partsText(art.Parts, "", nil)
 	f.told[art.ID] = text
-	f.emit(ArtifactEvent, string(art.ID)+"/"+digest(text), map[string]any{"artifact": string(art.ID), "text": text})
+	f.emit(ArtifactEvent, string(art.ID)+"/"+digest(text), map[string]any{"artifact": string(art.ID), "text": text}, originIn(art.Metadata))
 }
 
 func digest(s string) string {
@@ -598,7 +599,7 @@ func (f *follow) result() agenttool.Result {
 	})
 	_, _, none := short(&f.task)
 	res.IsError = s == a2a.TaskStateFailed || s == a2a.TaskStateRejected || none
-	return res
+	return f.agent.told(res, f.task.ID, f.task.ContextID)
 }
 
 // ID implements agenttool.Task, and is the MCP task's: the agent's name, the
@@ -689,22 +690,25 @@ func (f *follow) State(context.Context) (agenttool.TaskState, error) {
 	case f.lost == "" && f.task.Status.State == a2a.TaskStateCanceled:
 		st.Status = agenttool.TaskCancelled
 		if f.canceled.Load() {
-			st.Result = &agenttool.Result{Details: f.cancelSent()}
+			st.Result = &agenttool.Result{Details: f.cancelSent(Reached{})}
 		}
 	default:
 		res := f.result()
 		if f.canceled.Load() {
 			// It ended some other way all the same.
-			res.Details = f.cancelSent()
+			said, _ := res.Details.(Reached)
+			res.Details = f.cancelSent(said)
 		}
 		st.Status, st.Result = agenttool.TaskCompleted, &res
 	}
 	return st, nil
 }
 
-// cancelSent is the record of a cancel the agent took. f.mu is held.
-func (f *follow) cancelSent() Reached {
-	return Reached{URL: f.agent.url, Task: string(f.task.ID), Context: f.task.ContextID, Cancel: CancelSent}
+// cancelSent is r, the record of the task's end, saying that the agent took a
+// cancel. f.mu is held.
+func (f *follow) cancelSent(r Reached) Reached {
+	r.URL, r.Task, r.Context, r.Cancel = f.agent.url, string(f.task.ID), f.task.ContextID, CancelSent
+	return r
 }
 
 // Cancel implements agenttool.Task: it asks the agent to cancel the A2A

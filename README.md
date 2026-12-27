@@ -178,7 +178,8 @@ calls: `{url, task, context, relation}`, as JSON under the namespace
 `a2a-mcp:reached`, in `_meta` under
 `io.github.christopherdavenport.agenttool/record`. `agent_send` has it when the
 agent took the message, and `agent_cancel`, with `cancel` in place of
-`relation`, when it took the cancel. No model reads `_meta`. `Reached` documents
+`relation`, when it took the cancel. A result or an event that gives an agent's
+words has the `origins` the agent sent with them. No model reads `_meta`. `Reached` documents
 it.
 
 ## After a restart

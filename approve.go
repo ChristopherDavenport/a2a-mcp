@@ -120,7 +120,7 @@ func (f *follow) ask(ctx context.Context, asked *a2a.TaskStatus, msg *a2a.Messag
 	}
 	f.mu.Unlock()
 	if current && msg.Parts != nil {
-		f.send(asked, msg)
+		f.send(asked, f.agent.addressed(f.ctx, msg))
 	}
 }
 

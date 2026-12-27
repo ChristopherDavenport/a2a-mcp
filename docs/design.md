@@ -72,6 +72,15 @@ nobody knows whether it was taken, reached no one as far as the record can say.
 The endpoint is the one the client was made for. A card may list several, and
 an agent writes its own card.
 
+An agent may say, with its words, where on its own record they were written.
+That is passed on beside them and read by nobody here: it goes in the record or
+an event's `_meta`, never in a text or an event's data, both of which a model
+reads. It is an agent's word, and what it is worth is the client's to decide.
+
+The other way, a harness may have something to tell an agent it made: a function
+it gives with the agent adds metadata to each message. The function is given the
+message and not the client's call, whose context stops at MCP.
+
 A call given up before the agent named a task has its task cancelled once it
 is named, and nothing says so: the call is over, and no result carries it.
 
