@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.2 - 2026-12-27
 
 - Changed: the tools are `agents`, `agent_send`, `agent_read` and `agent_cancel`; `send`, `read` and `cancel` said nothing in a client that shows no prefix. Put the new names in allow-lists, prompts and whatever else names a tool.
 - Changed: `connect.Dial` takes a URL with a path as the agent's base and reads the card from `/.well-known/agent-card.json` under it, then, where that answers 404, from the URL itself. A path that ends in `.json` is the card's own. A URL that was the card's own is still found by the second try, unless something else answers under it; one that ends in `.json` is read as before.
