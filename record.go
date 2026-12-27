@@ -45,9 +45,12 @@ const (
 // with Cancel: an agent_cancel's, and that of an MCP task that ends cancelled
 // because its client cancelled it.
 //
+// Every event has one, since each gives an agent's words: whose they are, by
+// URL, Task and Context, whether or not the agent said where it wrote them.
+//
 // The record of a result or an event that gives an agent's words has the Origins
-// the agent gave with them, which is all an agent_read's has beside the ids, and
-// the end of an MCP task's.
+// the agent gave with them. An agent_read's, and that of the end of an MCP task,
+// has nothing else beside the ids, and is there only when there are some.
 type Reached struct {
 	// URL is the endpoint the agent's client was made for, never a name the
 	// agent gives itself: empty when the client given to [Agents.Add] is of
@@ -118,13 +121,14 @@ func (p *page) from(origin json.RawMessage) {
 	}
 }
 
-// originMeta is an event's _meta, the record of whose words it gives, nil for
-// words with no origin. f.mu is held.
-func (f *follow) originMeta(origin json.RawMessage) map[string]any {
-	if origin == nil {
-		return nil
+// wordsMeta is an event's _meta, the record of whose words it gives, with their
+// origin, nil for none. f.mu is held.
+func (f *follow) wordsMeta(origin json.RawMessage) map[string]any {
+	r := Reached{URL: f.agent.url, Task: string(f.task.ID), Context: f.task.ContextID}
+	if origin != nil {
+		r.Origins = []json.RawMessage{origin}
 	}
-	data, err := json.Marshal(Reached{URL: f.agent.url, Task: string(f.task.ID), Context: f.task.ContextID, Origins: []json.RawMessage{origin}})
+	data, err := json.Marshal(r)
 	if err != nil {
 		return nil
 	}

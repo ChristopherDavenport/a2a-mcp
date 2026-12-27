@@ -254,6 +254,36 @@ func TestAnAgentsOriginsComeBesideItsWords(t *testing.T) {
 	}
 }
 
+// An event says whose words it gives though the agent, as one elsewhere, says
+// nothing of where it wrote them; a result that gives the same words has no
+// record for them.
+func TestAnEventSaysWhoseWordsItGives(t *testing.T) {
+	for name, so := range map[string]serveOptions{"1.0": {}, "0.3": {v03: true}} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, a2amcp.Options{}, so)
+			s := r.connect(mcpclient.WithEvents())
+			mine := s.events()
+			res := s.send(`script whole:first findings;say:half way;wait:go;done:all done`, "")
+			task, contextID := ids(t, res)
+			for _, typ := range []string{a2amcp.MessageEvent, a2amcp.ArtifactEvent} {
+				var got []mcpclient.EventOccurrence
+				eventually(t, typ, func() bool { got = append(got, mine.poll(typ)...); return len(got) > 0 })
+				want := fmt.Sprintf(`{"url":%q,"task":%q,"context":%q}`, r.agent.srv.URL, task, contextID)
+				if rec := got[0].Record; rec == nil || rec.NS != a2amcp.ReachedNS || string(rec.Data) != want {
+					t.Errorf("%s: record %+v, want %s", typ, rec, want)
+				}
+			}
+			r.agent.release("go")
+			if got := reached(t, *end(t, res).Result); got != nil {
+				t.Errorf("the end's record %+v", got)
+			}
+			if got := reached(t, s.task("agent_read", task)); got != nil {
+				t.Errorf("agent_read's record %+v", got)
+			}
+		})
+	}
+}
+
 func TestAnOriginThatIsNoSmallObjectIsDropped(t *testing.T) {
 	r := newRig(t, a2amcp.Options{}, serveOptions{})
 	s := r.connect()

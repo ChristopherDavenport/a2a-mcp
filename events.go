@@ -65,5 +65,5 @@ func (f *follow) emit(name, thing string, data map[string]any, origin json.RawMe
 	}
 	// An event that does not fit its schema is a fault here, and the task's
 	// result still comes.
-	_ = f.agent.set.events[name].Emit(mcpserver.Event{ID: f.agent.name + "/" + string(f.task.ID) + "/" + thing, Data: raw, Meta: f.originMeta(origin)})
+	_ = f.agent.set.events[name].Emit(mcpserver.Event{ID: f.agent.name + "/" + string(f.task.ID) + "/" + thing, Data: raw, Meta: f.wordsMeta(origin)})
 }
