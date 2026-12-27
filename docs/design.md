@@ -59,6 +59,17 @@ a task waits on; its answer goes to the agent over A2A. To a model, and to
 every MCP client, the task only waits or works: no question, no `_meta`, no
 event and no tool is about an approval.
 
+## A task says what it is and where it is
+
+A client that lists its MCP tasks shows a line for each. The ids are in the MCP
+task's id and in the first result, and tell whoever reads a list nothing. So a
+task says two things in their place. What it is, fixed (agenttool's `TaskAbout`):
+the agent's name and the first line of what was sent. And where it is, its status
+message: the last thing the agent said, progress included, quoted, with how long
+ago that was. The age moves in steps, since a client may take a new message for
+news. A follow found again after a restart sent nothing and asks for no history:
+it knows what was sent only when the task it reads holds it.
+
 ## Whom a call reached is beside the result
 
 A harness that records its calls wants to know which agent one reached, and

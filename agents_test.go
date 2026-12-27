@@ -443,6 +443,13 @@ func TestReadShowsTheProgress(t *testing.T) {
 	res := s.send("report now", "")
 	task, _ := ids(t, res)
 	eventually(t, "the progress", func() bool { return strings.Contains(text(s.task("agent_read", task)), "  | progress 40%") })
+	// A client's list of its MCP tasks shows it too, and what was asked.
+	eventually(t, "the MCP task's status message", func() bool {
+		return strings.HasPrefix(state(t, res.Task).Message, `said just now: "`)
+	})
+	if about := agenttool.AboutOf(res.Task); about != "fake: report now" {
+		t.Errorf("the MCP task is about %q", about)
+	}
 	r.agent.release("now")
 	ended(t, res)
 }

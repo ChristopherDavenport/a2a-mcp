@@ -77,7 +77,7 @@ func TestAWorkingTaskIsFound(t *testing.T) {
 			found := r.restart(a2amcp.Options{}).connect().found(id)
 			eventually(t, "it is read", func() bool {
 				st := state(t, found)
-				return st.Status == agenttool.TaskWorking && strings.HasPrefix(st.Message, fmt.Sprintf(`agent "fake"; task %q working; context "`, task))
+				return st.Status == agenttool.TaskWorking && st.Message == "working"
 			})
 			// An answer nobody asked for is taken and dropped.
 			if err := found.(agenttool.TaskAnswerer).Answer(context.Background(), "q1", agenttool.Answer{Action: agenttool.ActionCancel}); err != nil {
@@ -173,13 +173,13 @@ func TestAnAgentThatIsAwayAtTheFind(t *testing.T) {
 			s := r.restart(a2amcp.Options{}).connect()
 			r.agent.fail()
 			found := s.found(id)
-			if st := state(t, found); st.Status != agenttool.TaskWorking || st.Message != fmt.Sprintf(`agent "fake"; task %q; not read yet`, task) {
+			if st := state(t, found); st.Status != agenttool.TaskWorking || st.Message != "not read yet" {
 				t.Errorf("state %s: %s", st.Status, st.Message)
 			}
 			r.agent.comesBack()
 			// The state is learned while the work goes on.
 			eventually(t, "it is read", func() bool {
-				return strings.HasPrefix(state(t, found).Message, fmt.Sprintf(`agent "fake"; task %q working; context "`, task))
+				return state(t, found).Message == "working"
 			})
 			r.agent.release("back")
 			want(t, outcome(t, found), task, "completed", "  | done back")

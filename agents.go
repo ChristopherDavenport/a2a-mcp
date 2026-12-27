@@ -65,6 +65,9 @@ const (
 	// metaMessage, true on a working status message, says the message is
 	// said to the caller and is not progress.
 	metaMessage = "agentturn.message"
+	// metaHeld, on a working status message, says the task is only held open
+	// for work the agent has going: the words are its front's, not its own.
+	metaHeld = "agentturn.held"
 	// metaSteer, true on a message to a working task, says it is for that
 	// work and is not the answer to a question.
 	metaSteer = "agentturn.steer"

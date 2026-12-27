@@ -348,6 +348,32 @@ func cardText(card *a2a.AgentCard) string {
 	return cut(b.String(), maxCard)
 }
 
+// briefRunes is the most of a message one line about a task holds.
+const briefRunes = 80
+
+// brief is the first line of what an agent says, shortened and quoted; "" for
+// none.
+func brief(text string) string {
+	s := firstLine(text)
+	if r := []rune(s); len(r) > briefRunes {
+		s = strings.TrimRight(string(r[:briefRunes]), " ") + "…"
+	}
+	if s == "" {
+		return ""
+	}
+	return strconv.Quote(s)
+}
+
+// firstLine is the first line of text that is not blank.
+func firstLine(text string) string {
+	for s := range strings.SplitSeq(lineBreaks.Replace(text), "\n") {
+		if s = strings.TrimSpace(s); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
 // cut is s in at most n bytes, cut at a character.
 func cut(s string, n int) string {
 	if len(s) <= n {

@@ -83,6 +83,11 @@ type follow struct {
 	said  []saying
 	heard string
 	left  int
+	// about is the first line of the message that began the stretch, "" when it
+	// is not known. last is what the agent said last while working, progress and
+	// artifacts too, brief, lastKey names it and lastAt is when it was heard.
+	about, last, lastKey string
+	lastAt               time.Time
 	// held is an artifact that is whole and not told: only one the task goes
 	// on after is, which telling, a timer, waits to see.
 	held    *a2a.Artifact
@@ -177,11 +182,11 @@ func (f *follow) track(ev a2a.Event) {
 }
 
 // followTask follows a task that is known, sending nothing: from what t says
-// on, asked being a question it may still show. With none asked, a follow of
-// the task there already is told t and returned.
-func (ag *agent) followTask(ctx context.Context, t *a2a.Task, asked *a2a.TaskStatus) *follow {
+// on, asked being a question it may still show and msg what was sent to it. With
+// none asked, a follow of the task there already is told t and returned.
+func (ag *agent) followTask(ctx context.Context, t *a2a.Task, asked *a2a.TaskStatus, msg *a2a.Message) *follow {
 	f := newFollow(ag, asked)
-	f.task.ID = t.ID
+	f.task.ID, f.about = t.ID, firstLine(partsText(msg.Parts, "\n", nil))
 	unhook := f.live(ctx)
 	if running := f.register(asked == nil); running != f {
 		unhook()
@@ -389,6 +394,14 @@ func (f *follow) absorb(ev a2a.Event) bool {
 	switch e := ev.(type) {
 	case *a2a.Task:
 		f.task.Artifacts = slices.Clone(e.Artifacts)
+		if f.about == "" {
+			// Found again: the task may tell what it was asked.
+			for _, m := range e.History {
+				if m != nil && m.Role == a2a.MessageRoleUser {
+					f.about = firstLine(partsText(m.Parts, "\n", nil))
+				}
+			}
+		}
 		f.status(e.Status)
 	case *a2a.TaskStatusUpdateEvent:
 		f.status(e.Status)
@@ -423,6 +436,9 @@ func (f *follow) status(s a2a.TaskStatus) {
 		f.asked, f.withdraw = nil, nil
 	}
 	if s.State == a2a.TaskStateWorking && s.Message != nil {
+		if s.Message.Metadata[metaHeld] == nil {
+			f.spoke(cmp.Or(s.Message.ID, digest(partsText(s.Message.Parts, "\n", nil))), partsText(s.Message.Parts, "\n", nil))
+		}
 		if said, _ := s.Message.Metadata[metaMessage].(bool); said {
 			f.say(s.Message)
 		}
@@ -451,6 +467,7 @@ func (f *follow) say(m *a2a.Message) {
 		return
 	}
 	f.heard = key
+	f.spoke(key, text)
 	f.tell()
 	origin := originIn(m.Metadata)
 	f.emit(MessageEvent, key, map[string]any{"text": text}, origin)
@@ -458,6 +475,14 @@ func (f *follow) say(m *a2a.Message) {
 	if len(f.said) > maxSaid {
 		f.said = f.said[1:]
 		f.left++
+	}
+}
+
+// spoke keeps text, named by key, as what the agent said last. One read again is
+// as old as it was.
+func (f *follow) spoke(key, text string) {
+	if text = brief(text); text != "" && key != f.lastKey {
+		f.last, f.lastKey, f.lastAt = text, key, time.Now()
 	}
 }
 
@@ -479,6 +504,7 @@ func (f *follow) artifact(e *a2a.TaskArtifactUpdateEvent) {
 	}
 	if e.LastChunk {
 		f.tell()
+		f.spoke(string(art.ID), partsText(art.Parts, "", nil))
 		f.held = &art
 		f.telling = time.AfterFunc(f.agent.set.tellAfter, func() {
 			f.mu.Lock()
@@ -676,17 +702,10 @@ func (f *follow) State(context.Context) (agenttool.TaskState, error) {
 	defer f.mu.Unlock()
 	st := agenttool.TaskState{
 		ID: f.handle(f.task.ID), Status: agenttool.TaskWorking, Created: f.created, Updated: f.updated,
-		Message: line(f.agent.name, f.task.ID, stateWord(f.task.Status.State), f.task.ContextID),
+		Message: f.where(time.Now()),
 	}
 	switch {
 	case !f.over:
-		if f.task.Status.State == a2a.TaskStateUnspecified {
-			// Found while its agent is away: nothing is known of it yet.
-			st.Message = fmt.Sprintf("agent %q; task %q; not read yet", f.agent.name, f.task.ID)
-		}
-		if approval(f.task.Status) {
-			st.Message += "; it waits for an approval"
-		}
 	case f.lost == "" && f.task.Status.State == a2a.TaskStateCanceled:
 		st.Status = agenttool.TaskCancelled
 		if f.canceled.Load() {
@@ -702,6 +721,59 @@ func (f *follow) State(context.Context) (agenttool.TaskState, error) {
 		st.Status, st.Result = agenttool.TaskCompleted, &res
 	}
 	return st, nil
+}
+
+// About implements agenttool.TaskAbout: the agent's name and what it was sent.
+func (f *follow) About() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.about == "" {
+		return f.agent.name
+	}
+	return f.agent.name + ": " + f.about
+}
+
+// where says where the work is, for whoever lists tasks: the ids are the task's own
+// id's, and in the result that began it, and About says what it is. What the agent
+// says is quoted. f.mu is held.
+func (f *follow) where(now time.Time) string {
+	var out []string
+	add := func(s string) {
+		if s != "" {
+			out = append(out, s)
+		}
+	}
+	switch s := f.task.Status.State; {
+	case f.over && f.lost != "":
+		add("lost")
+	case f.over:
+		add(stateWord(s))
+	case s == a2a.TaskStateUnspecified:
+		// Found while its agent is away: nothing is known of it yet.
+		add("not read yet")
+	default:
+		if f.last != "" {
+			add("said " + ago(now.Sub(f.lastAt)) + ": " + f.last)
+		}
+		if approval(f.task.Status) {
+			add("it waits for an approval")
+		}
+	}
+	return cmp.Or(strings.Join(out, "; "), "working")
+}
+
+// ago is how long ago d is, in steps coarse enough that a client that reads often
+// is not told something new each time.
+func ago(d time.Duration) string {
+	switch {
+	case d < 10*time.Second:
+		return "just now"
+	case d < time.Minute:
+		return fmt.Sprintf("%ds ago", int(d/(10*time.Second))*10)
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d/time.Minute))
+	}
+	return fmt.Sprintf("%dh ago", int(d/time.Hour))
 }
 
 // cancelSent is r, the record of the task's end, saying that the agent took a

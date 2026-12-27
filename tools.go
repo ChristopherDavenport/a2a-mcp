@@ -189,6 +189,7 @@ func fileParts(files []fileArg) (parts []*a2a.Part, err error) {
 // follows the task the agent names.
 func (ag *agent) begin(ctx context.Context, msg *a2a.Message, asked *a2a.TaskStatus) (agenttool.Result, error) {
 	f := newFollow(ag, asked)
+	f.about = firstLine(partsText(msg.Parts, "\n", nil))
 	reply, err := f.open(ctx, sendRequest(ag.addressed(ctx, msg)))
 	switch {
 	case err != nil:
@@ -222,13 +223,13 @@ func (ag *agent) join(ctx context.Context, f *follow, msg *a2a.Message) (agentto
 		} else if err := checkIDs(string(r.ID), r.ContextID); err != nil {
 			return ag.refused(msg.TaskID, true, msg.ContextID, "", err), nil
 		} else {
-			f = ag.followTask(ctx, r, nil)
+			f = ag.followTask(ctx, r, nil, msg)
 		}
 		// Without the extension's mark the agent may have taken the message
 		// for the answer to a question it had just asked, and works on with
 		// nothing following it.
 		if q := f.question(); q != nil && !ag.extended() && checkIDs(string(r.ID), r.ContextID) == nil {
-			f = ag.followTask(ctx, r, q)
+			f = ag.followTask(ctx, r, q, msg)
 		}
 	}
 	return handBack(ctx, f), nil
@@ -252,22 +253,33 @@ func (ag *agent) untaken(msg *a2a.Message, err error) agenttool.Result {
 // ended or waits already, else the follow as the call's MCP task, once, for
 // a client that takes tasks.
 func handBack(ctx context.Context, f *follow) agenttool.Result {
-	st, _ := f.State(ctx)
+	head := f.head()
 	_, takes := agenttool.TasksFrom(ctx)
 	var res agenttool.Result
 	switch {
 	case f.isOver():
 		res = f.result()
 	case !takes:
-		res = agenttool.Text(st.Message + "\nThe task has not ended. Read it with " + toolRead + ".")
+		res = agenttool.Text(head + "\nThe task has not ended. Read it with " + toolRead + ".")
 	case f.handed.Swap(true):
-		res = agenttool.Text(st.Message + "\nSent. The answer comes with the task already running.")
+		res = agenttool.Text(head + "\nSent. The answer comes with the task already running.")
 	default:
-		res = agenttool.Text(st.Message + "\nThe answer follows when the task ends or waits.")
+		res = agenttool.Text(head + "\nThe answer follows when the task ends or waits.")
 		res.Task = f
 	}
 	task, contextID := f.ids()
 	return f.agent.took(res, task, contextID)
+}
+
+// head is the line a result of a task still followed begins with.
+func (f *follow) head() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := line(f.agent.name, f.task.ID, stateWord(f.task.Status.State), f.task.ContextID)
+	if approval(f.task.Status) {
+		s += "; it waits for an approval"
+	}
+	return s
 }
 
 func (a *Agents) read(ctx context.Context, args taskArgs) (agenttool.Result, error) {

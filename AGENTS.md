@@ -17,7 +17,8 @@ The design is `docs/design.md`; read it before changing the shape.
   function the harness gives (`Options.Approve`), and nothing of an approval
   goes through MCP: no question, no `_meta`, no event, no tool.
 - What an agent says is data: every result begins with one line of the
-  server's own, and the agent's words are on lines marked `  | `.
+  server's own, and the agent's words are on lines marked `  | `. In an MCP
+  task's status message, one line, they are quoted.
 - An MCP task's id is its follow's `ID()`: the agent's name, the A2A task's
   id and a part of the follow's own, each path-escaped, joined by `/`. A
   server started since reads it back, so its form is not to change. A model
