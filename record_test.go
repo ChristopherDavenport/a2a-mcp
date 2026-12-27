@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	a2amcp "github.com/ChristopherDavenport/a2a-mcp"
@@ -277,6 +280,62 @@ func TestAnEventSaysWhoseWordsItGives(t *testing.T) {
 	}
 }
 
+// Two agents may be at one URL, where only the task tells their work apart. What
+// one says of the other's task, which a model asked it about, is not put under it;
+// its own it knows.
+func TestARefusalNamesNoOtherAgentsTask(t *testing.T) {
+	r := newRig(t, a2amcp.Options{}, serveOptions{})
+	other := &losing{RoundTripper: http.DefaultTransport}
+	client, err := a2aclient.NewFromCard(context.Background(), r.agent.card, a2aclient.WithJSONRPCTransport(&http.Client{Transport: other}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.agents.Add("other", client, r.agent.card); err != nil {
+		t.Fatal(err)
+	}
+	s := r.connect()
+	mine := s.send("slow mine", "")
+	task, _ := ids(t, mine)
+	theirs := s.call("agent_send", `{"agent":"other","input":"slow theirs"}`)
+	own, _ := ids(t, theirs)
+	other.lose.Store(true)
+	for tool, args := range map[string]string{"agent_read": "", "agent_cancel": "", "agent_send": `,"input":"more"`} {
+		res := s.call(tool, fmt.Sprintf(`{"agent":"other","task":%q%s}`, task, args))
+		if got := reached(t, res); got == nil || !res.IsError || !reflect.DeepEqual(*got, a2amcp.Reached{URL: r.agent.srv.URL}) {
+			t.Errorf("%s: record %+v of\n%s", tool, got, text(res))
+		}
+	}
+	res := s.call("agent_read", fmt.Sprintf(`{"agent":"other","task":%q}`, own))
+	if got := reached(t, res); got == nil || !res.IsError || !reflect.DeepEqual(*got, a2amcp.Reached{URL: r.agent.srv.URL, Task: own}) {
+		t.Errorf("a read of its own: record %+v of\n%s", got, text(res))
+	}
+	r.agent.release("mine")
+	r.agent.release("theirs")
+	ended(t, mine)
+}
+
+// losing answers each request as an agent that knows no such task does, once lose
+// is set.
+type losing struct {
+	http.RoundTripper
+	lose atomic.Bool
+}
+
+func (l *losing) RoundTrip(req *http.Request) (*http.Response, error) {
+	if !l.lose.Load() {
+		return l.RoundTripper.RoundTrip(req)
+	}
+	var call struct {
+		ID json.RawMessage `json:"id"`
+	}
+	if err := json.NewDecoder(req.Body).Decode(&call); err != nil {
+		return nil, err
+	}
+	_ = req.Body.Close()
+	body := fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"error":{"code":-32001,"message":"task not found"}}`, call.ID)
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+}
+
 // What an agent says as it refuses is its words too, of no work: the record has no
 // relation. An agent that cannot be reached said none.
 func TestARefusalSaysWhoRefused(t *testing.T) {
@@ -291,10 +350,10 @@ func TestARefusalSaysWhoRefused(t *testing.T) {
 		res  agenttool.Result
 		task string
 	}{
-		"a read of no task":                  {s.task("agent_read", "nothing"), "nothing"},
-		"a cancel of none":                   {s.task("agent_cancel", "nothing"), "nothing"},
-		"a cancel of a task that ended":      {s.task("agent_cancel", task), task},
-		"a message to no task":               {s.send("more", `"task":"nothing"`), "nothing"},
+		"a read of no task":                  {s.task("agent_read", "nothing"), ""},
+		"a cancel of none":                   {s.task("agent_cancel", "nothing"), ""},
+		"a cancel of a task that ended":      {s.task("agent_cancel", task), ""},
+		"a message to no task":               {s.send("more", `"task":"nothing"`), ""},
 		"a message a working task takes not": {s.send("faster", fmt.Sprintf(`"task":%q`, working)), working},
 	} {
 		if got := reached(t, tc.res); got == nil || !tc.res.IsError || !reflect.DeepEqual(*got, a2amcp.Reached{URL: r.agent.srv.URL, Task: tc.task}) {

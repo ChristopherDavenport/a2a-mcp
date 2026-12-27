@@ -287,8 +287,10 @@ func failure(text string) agenttool.Result {
 
 // refused is the result of a request the agent did not take, or that could
 // not be made. The agent's own words have a record that says whose they are, and
-// names no work of its: it took none.
-func (ag *agent) refused(task a2a.TaskID, contextID, what string, err error) agenttool.Result {
+// names no work of its: it took none. known says that the task is this agent's by
+// its own word: one a model names may be another's, which the record is not to
+// put these words under.
+func (ag *agent) refused(task a2a.TaskID, known bool, contextID, what string, err error) agenttool.Result {
 	// "refused" is what the agent answered; anything else went wrong on
 	// the way.
 	state := "error"
@@ -305,6 +307,9 @@ func (ag *agent) refused(task a2a.TaskID, contextID, what string, err error) age
 	p.quote(errorWords(err))
 	res := p.result(true)
 	if answered(err) {
+		if !known {
+			task = ""
+		}
 		res = ag.words(res, task, "")
 	}
 	return res

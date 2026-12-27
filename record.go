@@ -47,8 +47,9 @@ const (
 //
 // An event and an agent_read's result have one that says whose words they give, by
 // URL, Task and Context, since they are of no call that began the work. So has an
-// agent's refusal of an agent_send, an agent_read or an agent_cancel, by URL and
-// the Task the call named, if any: with no Relation, since it took no work.
+// agent's refusal of an agent_send, an agent_read or an agent_cancel, by URL, and by
+// Task when the agent itself gave the task the call names: one that is followed, or
+// was read before the message. It has no Relation, since the agent took no work.
 //
 // The record of a result or an event that gives an agent's words has the Origins
 // the agent gave with them. That of the end of an MCP task has nothing else beside

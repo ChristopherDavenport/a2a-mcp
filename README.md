@@ -180,9 +180,9 @@ calls: `{url, task, context, relation}`, as JSON under the namespace
 agent took the message, and `agent_cancel`, with `cancel` in place of
 `relation`, when it took the cancel. Every event and every `agent_read` has
 one, naming the agent, the task and the context its words are of, and an agent's
-refusal one with the `url` and the `task` it was asked about. A result or an
-event that gives an agent's words has the `origins` the agent sent with them. No
-model reads `_meta`. `Reached` documents it.
+refusal one with the `url`, and the `task` when it is known to be that agent's. A
+result or an event that gives an agent's words has the `origins` the agent sent
+with them. No model reads `_meta`. `Reached` documents it.
 
 A Go host that connects with agenttool's `mcpclient` asks for the record, or
 gets none, of a result, a task's end or an event:
