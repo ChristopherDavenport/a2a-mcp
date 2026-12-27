@@ -210,8 +210,9 @@ func TestCancelFromTheMCPSide(t *testing.T) {
 	if err := res.Task.Cancel(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if st := end(t, res); st.Status != agenttool.TaskCancelled {
-		t.Errorf("status %s", st.Status)
+	// It has no result, so its message names it.
+	if st := end(t, res); st.Status != agenttool.TaskCancelled || !strings.HasPrefix(st.Message, fmt.Sprintf(`agent "fake"; task %q canceled; context "`, task)) {
+		t.Errorf("status %s: %s", st.Status, st.Message)
 	}
 	eventually(t, "the agent is told", func() bool { c := r.agent.cancels(); return len(c) == 1 && string(c[0]) == task })
 	want(t, text(s.task("agent_read", task)), "canceled")

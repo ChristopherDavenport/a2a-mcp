@@ -707,7 +707,8 @@ func (f *follow) State(context.Context) (agenttool.TaskState, error) {
 	switch {
 	case !f.over:
 	case f.lost == "" && f.task.Status.State == a2a.TaskStateCanceled:
-		st.Status = agenttool.TaskCancelled
+		// It has no result: whoever began it is told of the end by this.
+		st.Status, st.Message = agenttool.TaskCancelled, line(f.agent.name, f.task.ID, stateWord(f.task.Status.State), f.task.ContextID)
 		if f.canceled.Load() {
 			st.Result = &agenttool.Result{Details: f.cancelSent(Reached{})}
 		}
