@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.3 - 2026-12-27
 
 - Added: `Options.PollInterval`: how often the server asks a client to read an open MCP task, for a harness that is near its server and wants an end sooner.
 - Changed: an `a2a.artifact` event is told when the task goes on after the artifact: before the next message or whole artifact, or after a second. One the task ends or waits with is in the result alone, so an answer an agent gives as an artifact and ends with comes once.
