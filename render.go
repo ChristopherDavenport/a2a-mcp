@@ -144,19 +144,69 @@ func approval(s a2a.TaskStatus) bool {
 		s.State == a2a.TaskStateInputRequired && s.Message != nil && s.Message.Metadata[metaEscalated] != nil
 }
 
+// short is what agentturn's marks on a completed task's message say of an answer
+// that is not whole: in the server's words, what the agent had got to, and
+// whether there is no answer. An older agentturn sends no partial work: then
+// there is none when the task holds nothing.
+func short(t *a2a.Task) (words, partial string, none bool) {
+	m := t.Status.Message
+	if t.Status.State != a2a.TaskStateCompleted || m == nil {
+		return "", "", false
+	}
+	quoted := func(v any) string {
+		s, _ := v.(string)
+		return strconv.Quote(cut(s, maxID))
+	}
+	empty := len(m.Parts) == 0 && len(t.Artifacts) == 0
+	if stopped, ok := m.Metadata[metaStopped].(map[string]any); ok {
+		partial, none = stopped["partial"].(string)
+		words = "It stopped (cause " + quoted(stopped["cause"]) + ") before it was done"
+		switch none = none || empty; {
+		case partial != "":
+			words += ", without an answer. What it had got to:"
+		case none:
+			words += ", without an answer."
+		default:
+			words += "; its answer may not be whole."
+		}
+		return words, cut(partial, 4*maxCard), none
+	}
+	if cutOff, ok := m.Metadata[metaIncomplete].(map[string]any); ok {
+		words = "Its answer was cut at its model's output limit"
+		if empty {
+			words = "It gave no answer before its model's output limit"
+		}
+		return words + " (reason " + quoted(cutOff["reason"]) + ").", "", empty
+	}
+	return "", "", false
+}
+
 // taskResult is a task as a result says it: said is what the agent said
-// while it worked, and came reports an artifact the client gets as an event.
-func taskResult(agent string, t *a2a.Task, said []string, came func(*a2a.Artifact) bool) agenttool.Result {
+// while it worked but for the first messages, left in number, and came reports
+// an artifact the client gets as an event.
+func taskResult(agent string, t *a2a.Task, said []string, left int, came func(*a2a.Artifact) bool) agenttool.Result {
 	had := func(a *a2a.Artifact) bool { return came != nil && came(a) }
 	var p page
 	p.note(line(agent, t.ID, stateWord(t.Status.State), t.ContextID))
 	if len(said) > 0 {
-		p.note("While working it said:")
+		head := "While working it said:"
+		if left > 0 {
+			head = fmt.Sprintf("While working it said (its first %d messages are left out):", left)
+		}
+		p.note(head)
 		for _, s := range said {
 			p.quote(s)
 		}
 	}
+	words, partial, none := short(t)
+	p.note(words)
+	p.quote(partial)
 	status := t.Status.Message
+	// last reports an artifact that holds the agent's last words too.
+	last := func(a *a2a.Artifact) bool {
+		return t.Status.State.Terminal() && status != nil && len(status.Parts) > 0 && !hasFile(status.Parts) &&
+			strings.TrimSpace(partsText(a.Parts, "", nil)) == strings.TrimSpace(partsText(status.Parts, "", nil))
+	}
 	switch {
 	case approval(t.Status):
 		// What is wanted is for the harness or the person, not a model.
@@ -165,10 +215,9 @@ func taskResult(agent string, t *a2a.Task, said []string, came func(*a2a.Artifac
 	case t.Status.State == a2a.TaskStateInputRequired:
 		p.note("It asks, and waits for an answer (" + toolSend + " with this task):")
 		p.parts(status.Parts, "\n")
-	case t.Status.State.Terminal() && !hasFile(status.Parts) && slices.ContainsFunc(t.Artifacts, func(a *a2a.Artifact) bool {
-		// An answer given in an artifact too is quoted there.
-		return !had(a) && strings.TrimSpace(partsText(a.Parts, "", nil)) == strings.TrimSpace(partsText(status.Parts, "", nil))
-	}):
+	case len(status.Parts) == 0:
+	case slices.ContainsFunc(t.Artifacts, last):
+		// They are quoted there, or come as its event.
 	default:
 		p.note("It says:")
 		p.parts(status.Parts, "\n")
@@ -179,7 +228,11 @@ func taskResult(agent string, t *a2a.Task, said []string, came func(*a2a.Artifac
 			head += " named " + strconv.Quote(cut(a.Name, maxID))
 		}
 		if had(a) {
-			p.note(head + ": its text comes in an " + ArtifactEvent + " event; " + toolRead + " shows it.")
+			what := "text"
+			if last(a) && !none {
+				what = "answer"
+			}
+			p.note(head + ": its " + what + " comes in an " + ArtifactEvent + " event; " + toolRead + " shows it.")
 			continue
 		}
 		p.note(head)

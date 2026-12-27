@@ -16,14 +16,16 @@
 // begins with one line naming the agent, the task, its state and the
 // context, and the agent's own words are on lines marked "  | ".
 //
-// An agent needs no extension of A2A. Two marks of agentturn's are read
+// An agent needs no extension of A2A. A few marks of agentturn's are read
 // where there are any: a working status whose message has
 // "agentturn.message" true is something the agent says to its caller, told
 // as an event and kept in the result, where another working status is
 // progress, shown by agent_read alone; and where a card offers agentturn's
 // extension, a message to a working task carries "agentturn.steer". An
 // input-required task whose message has "agentturn.escalated_calls" waits
-// for an approval, as an auth-required one does.
+// for an approval, as an auth-required one does. A completed one whose message
+// has "agentturn.stopped" or "agentturn.incomplete" is said to have stopped
+// short, or to have had its answer cut, and is an error when it has no answer.
 //
 // A permission is not MCP's to carry. A harness that embeds the package
 // gives [Options.Approve] and decides there; to a model, and to every MCP
@@ -72,6 +74,13 @@ const (
 	// metaPending, beside it, lists the calls of the caller's own tools the
 	// task waits on.
 	metaPending = "agentturn.pending_calls"
+	// metaStopped, on a completed status message, says the agent's run stopped
+	// before its end: the "cause" and, when it gave no answer, the "partial"
+	// work it had got to.
+	metaStopped = "agentturn.stopped"
+	// metaIncomplete, on the same, says the answer was cut at the model's
+	// output limit: the "reason".
+	metaIncomplete = "agentturn.incomplete"
 	// approvalType is the "type" of a data part that decides one of the
 	// calls.
 	approvalType = "agentturn.approval"
@@ -103,6 +112,10 @@ type Options struct {
 	// LostAfter is how long reads of a followed task may fail before it is
 	// given up as lost; zero is [DefaultLostAfter].
 	LostAfter time.Duration
+	// PollInterval is how often the server asks a client to read an open MCP
+	// task, whose end a client that does so sees up to that much later; zero
+	// is [mcpserver.DefaultTaskPollInterval]. A client may read less often.
+	PollInterval time.Duration
 	// Approve decides a call an agent's task waits to be allowed, one call at
 	// a time. It is the harness's: no model is asked and nothing of the call
 	// goes through MCP. While it has not returned the MCP task is working,
@@ -116,6 +129,9 @@ type Options struct {
 // Agents is a set of A2A agents by name, served to one caller.
 type Agents struct {
 	opts Options
+	// tellAfter is how long the task must go on after an artifact that is
+	// whole for the artifact to be told as an event.
+	tellAfter time.Duration
 
 	mu     sync.Mutex
 	agents map[string]*agent
@@ -144,7 +160,7 @@ type agent struct {
 func New(o Options) *Agents {
 	o.Wait = cmp.Or(o.Wait, DefaultWait)
 	o.LostAfter = cmp.Or(o.LostAfter, DefaultLostAfter)
-	return &Agents{opts: o, agents: map[string]*agent{}}
+	return &Agents{opts: o, tellAfter: time.Second, agents: map[string]*agent{}}
 }
 
 // Add adds an agent under name, reached through client and described by
@@ -199,7 +215,7 @@ func (a *Agents) Server() (*mcp.Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := mcpserver.AddTasks(s, mcpserver.TasksOptions{FindTask: a.find}); err != nil {
+	if _, err := mcpserver.AddTasks(s, mcpserver.TasksOptions{PollInterval: a.opts.PollInterval, FindTask: a.find}); err != nil {
 		return nil, err
 	}
 	if a.events, err = a.addEvents(s); err != nil {

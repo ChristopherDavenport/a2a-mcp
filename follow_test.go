@@ -17,6 +17,33 @@ import (
 // The tests' agents answer at once.
 func init() { firstPoll, maxPoll = 10*time.Millisecond, 50*time.Millisecond }
 
+// TellAfter sets how long a task must go on after an artifact is whole.
+func (a *Agents) TellAfter(d time.Duration) { a.tellAfter = d }
+
+// An artifact that is held is not told once the task rests, nor after the
+// follow is over, and its timer ends with it.
+func TestAHeldArtifactEndsWithTheFollow(t *testing.T) {
+	f := newFollow(&agent{set: New(Options{}), alive: context.Background()}, nil)
+	f.agent.set.TellAfter(20 * time.Millisecond)
+	f.live(context.Background())
+	f.absorb(&a2a.TaskArtifactUpdateEvent{TaskID: "t", LastChunk: true, Artifact: &a2a.Artifact{ID: "a", Parts: a2a.ContentParts{a2a.NewTextPart("x")}}})
+	if f.held == nil {
+		t.Fatal("not held")
+	}
+	f.absorb(&a2a.TaskStatusUpdateEvent{TaskID: "t", Status: a2a.TaskStatus{State: a2a.TaskStateCompleted}})
+	// The task is read once more before the follow ends, however slowly.
+	time.Sleep(60 * time.Millisecond)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.told) != 0 {
+		t.Error("told after the task ended")
+	}
+	f.telling.Reset(time.Hour)
+	if f.finish(""); f.held != nil || f.telling.Stop() {
+		t.Error("the timer outlives the follow")
+	}
+}
+
 // A task is read by its stream and by the calls about it, so an older
 // reading may come after a newer one: it must not undo an end or a question.
 func TestAnOlderReadingDoesNotUndoARest(t *testing.T) {

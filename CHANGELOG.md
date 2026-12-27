@@ -5,6 +5,15 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Added: `Options.PollInterval`: how often the server asks a client to read an open MCP task, for a harness that is near its server and wants an end sooner.
+- Changed: an `a2a.artifact` event is told when the task goes on after the artifact: before the next message or whole artifact, or after a second. One the task ends or waits with is in the result alone, so an answer an agent gives as an artifact and ends with comes once.
+- Changed: a completed task that agentturn marks as stopped short, or its answer as cut at the model's output limit, is said to be so in the result and by `agent_read`. It is an error when it gave no answer, and shows what the agent had got to.
+- Fixed: the end of a task does not quote again, as its last words, an artifact that came as an event.
+- Changed: the refusal of an empty file in `files` of `agent_send` names the file and says to send the message without it.
+- Fixed: a result that leaves out the first messages an agent said, having more than 50, says how many.
+
 ## v0.0.2 - 2026-12-27
 
 - Changed: the tools are `agents`, `agent_send`, `agent_read` and `agent_cancel`; `send`, `read` and `cancel` said nothing in a client that shows no prefix. Put the new names in allow-lists, prompts and whatever else names a tool.

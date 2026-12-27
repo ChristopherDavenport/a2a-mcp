@@ -6,6 +6,7 @@ package a2amcp_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"iter"
@@ -291,6 +292,41 @@ func (f *fake) Execute(ctx context.Context, x *a2asrv.ExecutorContext) iter.Seq2
 			told := say("holding on")
 			told.Metadata = map[string]any{"agentturn.message": true}
 			_ = status(a2a.TaskStateWorking, told) && wait(rest) && status(a2a.TaskStateCompleted, nil)
+		case "script":
+			// Steps apart by ";": a whole artifact, a message to the caller, a
+			// wait, metadata for the end, and an end or a question.
+			var mark map[string]any
+			for step := range strings.SplitSeq(rest, ";") {
+				does, with, _ := strings.Cut(step, ":")
+				ok := true
+				switch does {
+				case "whole":
+					whole := a2a.NewArtifactEvent(x, a2a.NewTextPart(with))
+					whole.LastChunk = true
+					ok = yield(whole, nil)
+				case "say":
+					told := say(with)
+					told.Metadata = map[string]any{"agentturn.message": true}
+					ok = status(a2a.TaskStateWorking, told)
+				case "wait":
+					ok = wait(with)
+				case "mark":
+					if err := json.Unmarshal([]byte(with), &mark); err != nil {
+						panic(err)
+					}
+				case "ask":
+					ok = status(a2a.TaskStateInputRequired, say(with))
+				case "done":
+					last := say(with)
+					if last.Metadata = mark; with == "" {
+						last.Parts = nil
+					}
+					ok = status(a2a.TaskStateCompleted, last)
+				}
+				if !ok {
+					return
+				}
+			}
 		case "same":
 			_ = artifact(a2a.NewTextPart("the whole answer")) && status(a2a.TaskStateCompleted, say("the whole answer"))
 		case "report":
