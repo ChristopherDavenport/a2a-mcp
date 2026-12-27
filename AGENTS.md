@@ -48,7 +48,8 @@ The design is `docs/design.md`; read it before changing the shape.
   `follow.go`, following one stretch of a task by stream, reads and
   subscribe, which is the MCP task and is found again by its id;
   `approve.go`, asking the harness about a wait and sending what it decides;
-  `render.go`, what a model reads; `events.go`, the two event types.
+  `render.go`, what a model reads; `record.go`, what a client's record is
+  told beside it; `events.go`, the two event types.
 - `connect`: `Dial`, an agent's client and card from its URL. Requests stay at
   the URL's origin, and a token goes over https or loopback alone. It imports
   no other package of the module.

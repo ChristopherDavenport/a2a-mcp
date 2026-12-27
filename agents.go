@@ -148,6 +148,8 @@ type agent struct {
 	name   string
 	client *a2aclient.Client
 	card   *a2a.AgentCard
+	// url is the client's endpoint, "" when it is not known.
+	url string
 	// alive is done once the agent is forgotten, which forget does.
 	alive   context.Context
 	forget  context.CancelFunc
@@ -179,7 +181,7 @@ func (a *Agents) Add(name string, client *a2aclient.Client, card *a2a.AgentCard)
 		return fmt.Errorf("a2amcp: agent %q is added already", name)
 	}
 	alive, forget := context.WithCancel(context.Background())
-	a.agents[name] = &agent{set: a, name: name, client: client, card: card, alive: alive, forget: forget, follows: map[a2a.TaskID]*follow{}}
+	a.agents[name] = &agent{set: a, name: name, client: client, card: card, url: endpoint(client, card), alive: alive, forget: forget, follows: map[a2a.TaskID]*follow{}}
 	return nil
 }
 

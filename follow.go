@@ -66,6 +66,8 @@ type follow struct {
 	// dropped is set when the call that began the work was cancelled before
 	// it had an answer: the work is only to be cancelled.
 	dropped bool
+	// canceled is set when the agent took a cancel of the MCP task.
+	canceled atomic.Bool
 	// handed is set when the client was given the follow's MCP task.
 	handed atomic.Bool
 	// asked is the question this follow's message answers, until the task is
@@ -326,9 +328,15 @@ func (f *follow) isOver() bool {
 }
 
 func (f *follow) id() a2a.TaskID {
+	task, _ := f.ids()
+	return task
+}
+
+// ids are the task's and its context's.
+func (f *follow) ids() (a2a.TaskID, string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.task.ID
+	return f.task.ID, f.task.ContextID
 }
 
 // register lets a later send join the follow, while it is not over. With
@@ -680,11 +688,23 @@ func (f *follow) State(context.Context) (agenttool.TaskState, error) {
 		}
 	case f.lost == "" && f.task.Status.State == a2a.TaskStateCanceled:
 		st.Status = agenttool.TaskCancelled
+		if f.canceled.Load() {
+			st.Result = &agenttool.Result{Details: f.cancelSent()}
+		}
 	default:
 		res := f.result()
+		if f.canceled.Load() {
+			// It ended some other way all the same.
+			res.Details = f.cancelSent()
+		}
 		st.Status, st.Result = agenttool.TaskCompleted, &res
 	}
 	return st, nil
+}
+
+// cancelSent is the record of a cancel the agent took. f.mu is held.
+func (f *follow) cancelSent() Reached {
+	return Reached{URL: f.agent.url, Task: string(f.task.ID), Context: f.task.ContextID, Cancel: CancelSent}
 }
 
 // Cancel implements agenttool.Task: it asks the agent to cancel the A2A
@@ -693,7 +713,13 @@ func (f *follow) Cancel(ctx context.Context) error {
 	if f.isOver() {
 		return nil
 	}
-	if _, err := f.agent.cancel(ctx, f.id()); err != nil && !errors.Is(err, a2a.ErrTaskNotFound) {
+	// Said before it is sent: the end may be read before the answer is.
+	f.canceled.Store(true)
+	_, err := f.agent.cancel(ctx, f.id())
+	if err != nil {
+		f.canceled.Store(false)
+	}
+	if err != nil && !errors.Is(err, a2a.ErrTaskNotFound) {
 		return errors.New("the agent did not take the cancel:\n" + marked(errorWords(err)))
 	}
 	return nil

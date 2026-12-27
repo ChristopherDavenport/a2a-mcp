@@ -5,6 +5,11 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Added: a result says beside its text which agent the call reached, for a client that keeps a record of its calls: `Reached`, `{url, task, context, relation}` under the namespace `a2a-mcp:reached`, in `_meta`, where no model reads it. Each `agent_send` the agent took has one, with the call's MCP task too. One that was refused, not sent, or not known to be taken has none.
+- Added: the same record says that a cancel was taken, with `cancel` `sent`: that of `agent_cancel`, and that of an MCP task its client cancelled. The second needs an agenttool that carries the record of a cancelled task, on both sides.
+
 ## v0.0.3 - 2026-12-27
 
 - Added: `Options.PollInterval`: how often the server asks a client to read an open MCP task, for a harness that is near its server and wants an end sooner.

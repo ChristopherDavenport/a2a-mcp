@@ -1,0 +1,182 @@
+package a2amcp_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	a2amcp "github.com/ChristopherDavenport/a2a-mcp"
+	"github.com/ChristopherDavenport/agenttool"
+	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/a2aproject/a2a-go/v2/a2aclient"
+)
+
+// reached is the record of a result, nil for none.
+func reached(t *testing.T, r agenttool.Result) *a2amcp.Reached {
+	t.Helper()
+	rec, err := agenttool.RecordOf(r.Details)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec == nil {
+		return nil
+	}
+	if rec.NS != a2amcp.ReachedNS {
+		t.Fatalf("a record of %q", rec.NS)
+	}
+	var out a2amcp.Reached
+	if err := json.Unmarshal(rec.Data, &out); err != nil {
+		t.Fatal(err)
+	}
+	return &out
+}
+
+// callee checks that a send's result says it reached the agent, for its task
+// and context.
+func (r *rig) callee(res agenttool.Result) {
+	r.t.Helper()
+	task, contextID := ids(r.t, res)
+	want := a2amcp.Reached{URL: r.agent.srv.URL, Task: task, Context: contextID, Relation: a2amcp.RelationSubsession}
+	if got := reached(r.t, res); got == nil || *got != want {
+		r.t.Errorf("record %+v, want %+v, of\n%s", got, want, text(res))
+	}
+}
+
+func TestASendSaysWhomItReached(t *testing.T) {
+	for name, so := range map[string]serveOptions{"streaming": {}, "polled": {noStreaming: true}, "0.3": {v03: true}} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, a2amcp.Options{}, so)
+			s := r.connect()
+			res := s.send("slow one", "")
+			if res.Task == nil {
+				t.Fatal("no MCP task")
+			}
+			r.callee(res)
+			r.agent.release("one")
+			if st := end(t, res); st.Result == nil || reached(t, *st.Result) != nil {
+				t.Errorf("the end says again whom the call reached: %+v", st.Result)
+			}
+			// A message is an answer with no task.
+			r.callee(s.send("message with-context", ""))
+
+			// The answer to a question is a call of its own.
+			asked := s.send("ask", "")
+			ended(t, asked)
+			task, _ := ids(t, asked)
+			r.callee(s.send("Ann", fmt.Sprintf(`"task":%q`, task)))
+		})
+	}
+}
+
+func TestAMessageToAWorkingTaskSaysWhomItReached(t *testing.T) {
+	r := newRig(t, a2amcp.Options{}, serveOptions{})
+	s := r.connect()
+	res := s.send("steer", "")
+	task, _ := ids(t, res)
+	eventually(t, "the agent takes messages", r.agent.takes)
+	r.callee(s.send("left", fmt.Sprintf(`"task":%q`, task)))
+	ended(t, res)
+
+	// So has one from a client that takes no tasks.
+	s.tasks = nil
+	r.callee(s.send("slow later", ""))
+}
+
+func TestNoRecordOfAMessageNotTaken(t *testing.T) {
+	r := newRig(t, a2amcp.Options{}, serveOptions{})
+	s := r.connect()
+	first := s.send("echo x", "")
+	ended(t, first)
+	task, _ := ids(t, first)
+	work := s.send("slow busy", "")
+	working, _ := ids(t, work)
+	for name, res := range map[string]agenttool.Result{
+		"to an ended task":    s.send("more", fmt.Sprintf(`"task":%q`, task)),
+		"to an unknown task":  s.send("more", `"task":"nothing"`),
+		"refused":             s.send("faster", fmt.Sprintf(`"task":%q`, working)),
+		"a read":              s.task("agent_read", task),
+		"a cancel not taken":  s.task("agent_cancel", task),
+		"the list of agents":  s.call("agents", `{}`),
+		"a send to no agent":  s.call("agent_send", `{"agent":"nobody","input":"x"}`),
+		"an unknown argument": s.call("agent_send", `{"agent":"fake","input":"x","conversation":"y"}`),
+	} {
+		if got := reached(t, res); got != nil {
+			t.Errorf("%s: record %+v", name, got)
+		}
+	}
+	r.agent.release("busy")
+	ended(t, work)
+}
+
+func TestACancelSentIsSaid(t *testing.T) {
+	r := newRig(t, a2amcp.Options{}, serveOptions{})
+	s := r.connect()
+	check := func(what string, res *agenttool.Result, of agenttool.Result) {
+		t.Helper()
+		task, contextID := ids(t, of)
+		want := a2amcp.Reached{URL: r.agent.srv.URL, Task: task, Context: contextID, Cancel: a2amcp.CancelSent}
+		if res == nil {
+			t.Fatalf("%s: no result", what)
+		}
+		if got := reached(t, *res); got == nil || *got != want {
+			t.Errorf("%s: record %+v, want %+v", what, got, want)
+		}
+	}
+	mine := s.send("slow mine", "")
+	if err := mine.Task.Cancel(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	st := end(t, mine)
+	if st.Status != agenttool.TaskCancelled {
+		t.Fatalf("status %s", st.Status)
+	}
+	check("the MCP task", st.Result, mine)
+
+	other := s.send("slow other", "")
+	task, _ := ids(t, other)
+	res := s.task("agent_cancel", task)
+	check("agent_cancel", &res, other)
+	if st := end(t, other); st.Status != agenttool.TaskCancelled || st.Result != nil {
+		t.Errorf("a task whose cancel its client did not send says one: %+v", st)
+	}
+}
+
+// The endpoint is the client's own, whatever the card lists beside it.
+func TestTheEndpointIsTheClients(t *testing.T) {
+	r := newRig(t, a2amcp.Options{}, serveOptions{})
+	other := &a2a.AgentInterface{URL: "https://elsewhere.example/a2a", ProtocolBinding: a2a.TransportProtocolGRPC, ProtocolVersion: a2a.Version}
+	listed := *r.agent.card
+	listed.SupportedInterfaces = append([]*a2a.AgentInterface{other}, listed.SupportedInterfaces...)
+	unlisted := *r.agent.card
+	unlisted.SupportedInterfaces = []*a2a.AgentInterface{other}
+	client := r.agent.client(t)
+	bare, err := a2aclient.NewFromEndpoints(context.Background(), r.agent.card.SupportedInterfaces)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		client *a2aclient.Client
+		card   *a2a.AgentCard
+		url    string
+	}{
+		"listed":   {client, &listed, r.agent.srv.URL},
+		"no card":  {bare, &listed, r.agent.srv.URL},
+		"unlisted": {client, &unlisted, ""},
+	} {
+		if err := r.agents.Add(name, tc.client, tc.card); err != nil {
+			t.Fatal(err)
+		}
+		res := r.connect().call("agent_send", fmt.Sprintf(`{"agent":%q,"input":"echo x"}`, name))
+		if got := reached(t, res); got == nil || got.URL != tc.url || got.Task == "" {
+			t.Errorf("%s: record %+v, want url %q", name, got, tc.url)
+		}
+		if strings.Contains(text(res), r.agent.srv.URL) {
+			t.Errorf("%s: a model reads the URL: %s", name, text(res))
+		}
+	}
+	if client.Card() != r.agent.card {
+		t.Error("the client's card was changed")
+	}
+}

@@ -171,6 +171,16 @@ that it waits, as every wait does without `Approve`, the command's included.
 It is then settled at the agent, outside this server, or the task is cancelled
 with `agent_cancel`; use `agent_read` to see how it went on.
 
+## Which agent a call reached
+
+A result carries, beside its text, a record for a client that keeps one of its
+calls: `{url, task, context, relation}`, as JSON under the namespace
+`a2a-mcp:reached`, in `_meta` under
+`io.github.christopherdavenport.agenttool/record`. `agent_send` has it when the
+agent took the message, and `agent_cancel`, with `cancel` in place of
+`relation`, when it took the cancel. No model reads `_meta`. `Reached` documents
+it.
+
 ## After a restart
 
 A client that kept an MCP task's id finds the task again from a server that

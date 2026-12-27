@@ -193,7 +193,7 @@ func (ag *agent) begin(ctx context.Context, msg *a2a.Message, asked *a2a.TaskSta
 	case err != nil:
 		return ag.untaken(msg, err), nil
 	case reply != nil:
-		return replyResult(ag.name, msg.TaskID, reply), nil
+		return ag.took(replyResult(ag.name, msg.TaskID, reply), msg.TaskID, reply.ContextID), nil
 	}
 	return handBack(ctx, f), nil
 }
@@ -214,7 +214,7 @@ func (ag *agent) join(ctx context.Context, f *follow, msg *a2a.Message) (agentto
 		if err := checkIDs(string(r.TaskID), r.ContextID); err != nil {
 			return refused(ag.name, msg.TaskID, msg.ContextID, "", err), nil
 		}
-		return replyResult(ag.name, msg.TaskID, r), nil
+		return ag.took(replyResult(ag.name, msg.TaskID, r), msg.TaskID, r.ContextID), nil
 	case *a2a.Task:
 		if f != nil {
 			f.observe(r)
@@ -250,20 +250,22 @@ func (ag *agent) untaken(msg *a2a.Message, err error) agenttool.Result {
 // ended or waits already, else the follow as the call's MCP task, once, for
 // a client that takes tasks.
 func handBack(ctx context.Context, f *follow) agenttool.Result {
-	if f.isOver() {
-		return f.result()
-	}
 	st, _ := f.State(ctx)
 	_, takes := agenttool.TasksFrom(ctx)
+	var res agenttool.Result
 	switch {
+	case f.isOver():
+		res = f.result()
 	case !takes:
-		return agenttool.Text(st.Message + "\nThe task has not ended. Read it with " + toolRead + ".")
+		res = agenttool.Text(st.Message + "\nThe task has not ended. Read it with " + toolRead + ".")
 	case f.handed.Swap(true):
-		return agenttool.Text(st.Message + "\nSent. The answer comes with the task already running.")
+		res = agenttool.Text(st.Message + "\nSent. The answer comes with the task already running.")
+	default:
+		res = agenttool.Text(st.Message + "\nThe answer follows when the task ends or waits.")
+		res.Task = f
 	}
-	res := agenttool.Text(st.Message + "\nThe answer follows when the task ends or waits.")
-	res.Task = f
-	return res
+	task, contextID := f.ids()
+	return f.agent.took(res, task, contextID)
 }
 
 func (a *Agents) read(ctx context.Context, args taskArgs) (agenttool.Result, error) {
@@ -288,7 +290,9 @@ func (a *Agents) cancel(ctx context.Context, args taskArgs) (agenttool.Result, e
 	if err != nil {
 		return refused(ag.name, id, "", "The task was not cancelled.", err), nil
 	}
-	return agenttool.Text(line(ag.name, t.ID, stateWord(t.Status.State), t.ContextID) + "\nThe agent took the cancel; the state is what it says."), nil
+	res := agenttool.Text(line(ag.name, t.ID, stateWord(t.Status.State), t.ContextID) + "\nThe agent took the cancel; the state is what it says.")
+	res.Details = Reached{URL: ag.url, Task: string(t.ID), Context: t.ContextID, Cancel: CancelSent}
+	return res, nil
 }
 
 func (a *Agents) task(args taskArgs) (*agent, a2a.TaskID, error) {

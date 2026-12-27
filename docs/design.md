@@ -59,6 +59,22 @@ a task waits on; its answer goes to the agent over A2A. To a model, and to
 every MCP client, the task only waits or works: no question, no `_meta`, no
 event and no tool is about an approval.
 
+## Whom a call reached is beside the result
+
+A harness that records its calls wants to know which agent one reached, and
+the text is for a model. So the result of a message an agent took carries a
+record in `_meta`: the endpoint, the task and the context, in A2A's own terms,
+under a namespace of this module's. The server knows no session format, and what
+a client makes of the record is the client's. A message to a task already
+working has one too: it is a call of its own. A message refused, or of which
+nobody knows whether it was taken, reached no one as far as the record can say.
+
+The endpoint is the one the client was made for. A card may list several, and
+an agent writes its own card.
+
+A call given up before the agent named a task has its task cancelled once it
+is named, and nothing says so: the call is over, and no result carries it.
+
 ## It reads before it subscribes
 
 After a message's own stream, a follow reads the task and only then takes its
