@@ -267,7 +267,8 @@ func handBack(ctx context.Context, f *follow) agenttool.Result {
 		res.Task = f
 	}
 	task, contextID := f.ids()
-	return f.agent.took(res, task, contextID)
+	ag, _ := f.reach()
+	return ag.took(res, task, contextID)
 }
 
 func (a *Agents) read(ctx context.Context, args taskArgs) (agenttool.Result, error) {

@@ -12,6 +12,7 @@ versions may break the API.
 - Added: the record beside an agent's words carries the `origins` the agent gave with them, a message's or an artifact's `agentturn.origin` as it came: with a result, the end of an MCP task, `agent_read`, and an event, in its `_meta`. They say where on the agent's own record the words were written, for the client's. Nothing here reads them, and no text or event data has one.
 - Added: every event and every `agent_read` has the record, with the `url`, `task` and `context` of the agent whose words it gives, and without `origins` for an agent that gave none, as one elsewhere gives none. So has an agent's refusal of an `agent_send`, an `agent_read` or an `agent_cancel`, with the `url` and no `relation`, and with the `task` when it is known to be that agent's and not only the model's word.
 - Added: `WithMessageMetadata`, an option of `Agents.Add`: a function of the harness's whose metadata goes with each message to that agent.
+- Fixed: an agent forgotten with `Agents.Forget` is let go, with its client and what its options gave, once no call to it is under way. An MCP task that had ended held them until its time was up, 10 minutes; its result can still be read until then.
 
 ## v0.0.3 - 2026-12-27
 
