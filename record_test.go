@@ -92,12 +92,8 @@ func TestNoRecordOfAMessageNotTaken(t *testing.T) {
 	first := s.send("echo x", "")
 	ended(t, first)
 	task, _ := ids(t, first)
-	work := s.send("slow busy", "")
-	working, _ := ids(t, work)
 	for name, res := range map[string]agenttool.Result{
 		"to an ended task":    s.send("more", fmt.Sprintf(`"task":%q`, task)),
-		"to an unknown task":  s.send("more", `"task":"nothing"`),
-		"refused":             s.send("faster", fmt.Sprintf(`"task":%q`, working)),
 		"the list of agents":  s.call("agents", `{}`),
 		"a send to no agent":  s.call("agent_send", `{"agent":"nobody","input":"x"}`),
 		"an unknown argument": s.call("agent_send", `{"agent":"fake","input":"x","conversation":"y"}`),
@@ -106,8 +102,6 @@ func TestNoRecordOfAMessageNotTaken(t *testing.T) {
 			t.Errorf("%s: record %+v", name, got)
 		}
 	}
-	r.agent.release("busy")
-	ended(t, work)
 }
 
 func TestACancelSentIsSaid(t *testing.T) {
@@ -283,25 +277,32 @@ func TestAnEventSaysWhoseWordsItGives(t *testing.T) {
 	}
 }
 
-// What an agent answers in place of the task it was asked about is its words too;
-// an agent that cannot be reached said none.
-func TestARefusedReadSaysWhoRefusedIt(t *testing.T) {
+// What an agent says as it refuses is its words too, of no work: the record has no
+// relation. An agent that cannot be reached said none.
+func TestARefusalSaysWhoRefused(t *testing.T) {
 	r := newRig(t, a2amcp.Options{}, serveOptions{})
 	s := r.connect()
 	first := s.send("echo x", "")
 	ended(t, first)
 	task, _ := ids(t, first)
-	for what, res := range map[string]agenttool.Result{
-		"a read of no task": s.task("agent_read", "nothing"),
-		"a cancel of one":   s.task("agent_cancel", "nothing"),
+	work := s.send("slow busy", "")
+	working, _ := ids(t, work)
+	for what, tc := range map[string]struct {
+		res  agenttool.Result
+		task string
+	}{
+		"a read of no task":                  {s.task("agent_read", "nothing"), "nothing"},
+		"a cancel of none":                   {s.task("agent_cancel", "nothing"), "nothing"},
+		"a cancel of a task that ended":      {s.task("agent_cancel", task), task},
+		"a message to no task":               {s.send("more", `"task":"nothing"`), "nothing"},
+		"a message a working task takes not": {s.send("faster", fmt.Sprintf(`"task":%q`, working)), working},
 	} {
-		if got := reached(t, res); got == nil || !res.IsError || !reflect.DeepEqual(*got, a2amcp.Reached{URL: r.agent.srv.URL, Task: "nothing"}) {
+		if got := reached(t, tc.res); got == nil || !tc.res.IsError || !reflect.DeepEqual(*got, a2amcp.Reached{URL: r.agent.srv.URL, Task: tc.task}) {
 			t.Errorf("%s: record %+v", what, got)
 		}
 	}
-	if got := reached(t, s.task("agent_cancel", task)); got == nil || !reflect.DeepEqual(*got, a2amcp.Reached{URL: r.agent.srv.URL, Task: task}) {
-		t.Errorf("a cancel not taken: record %+v", got)
-	}
+	r.agent.release("busy")
+	ended(t, work)
 	r.agent.srv.Close()
 	if res := s.task("agent_read", task); !res.IsError || reached(t, res) != nil {
 		t.Errorf("an agent that is gone: %+v", res)

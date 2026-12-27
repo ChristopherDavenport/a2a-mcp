@@ -286,8 +286,9 @@ func failure(text string) agenttool.Result {
 }
 
 // refused is the result of a request the agent did not take, or that could
-// not be made.
-func refused(agent string, task a2a.TaskID, contextID, what string, err error) agenttool.Result {
+// not be made. The agent's own words have a record that says whose they are, and
+// names no work of its: it took none.
+func (ag *agent) refused(task a2a.TaskID, contextID, what string, err error) agenttool.Result {
 	// "refused" is what the agent answered; anything else went wrong on
 	// the way.
 	state := "error"
@@ -299,10 +300,14 @@ func refused(agent string, task a2a.TaskID, contextID, what string, err error) a
 		what = strings.TrimSpace("The agent knows no such task: it never had it, or lost it. " + what)
 	}
 	var p page
-	p.note(line(agent, task, state, contextID))
+	p.note(line(ag.name, task, state, contextID))
 	p.note(what)
 	p.quote(errorWords(err))
-	return p.result(true)
+	res := p.result(true)
+	if answered(err) {
+		res = ag.words(res, task, "")
+	}
+	return res
 }
 
 // answered reports whether err is an A2A error the agent returned. a2a-go makes

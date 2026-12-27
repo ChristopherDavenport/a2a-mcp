@@ -68,6 +68,8 @@ under a namespace of this module's. The server knows no session format, and what
 a client makes of the record is the client's. A message to a task already
 working has one too: it is a call of its own. A message refused, or of which
 nobody knows whether it was taken, reached no one as far as the record can say.
+The words a refusal quotes are the agent's all the same, so its record says whose
+they are, and names no work.
 A client that keeps records asks for the namespace of this server alone
 (`mcpclient.WithRecords(a2amcp.ReachedNS)`), since any server could send one.
 

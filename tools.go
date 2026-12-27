@@ -127,7 +127,7 @@ func (a *Agents) send(ctx context.Context, args sendArgs) (agenttool.Result, err
 	t, err := ag.get(ctx, msg.TaskID)
 	ag.learned(msg.TaskID, t, err)
 	if err != nil {
-		return refused(ag.name, msg.TaskID, msg.ContextID, "The message was not sent.", err), nil
+		return ag.refused(msg.TaskID, msg.ContextID, "The message was not sent.", err), nil
 	}
 	state := t.Status.State
 	head := line(ag.name, t.ID, stateWord(state), t.ContextID)
@@ -212,14 +212,14 @@ func (ag *agent) join(ctx context.Context, f *follow, msg *a2a.Message) (agentto
 	switch r := res.(type) {
 	case *a2a.Message:
 		if err := checkIDs(string(r.TaskID), r.ContextID); err != nil {
-			return refused(ag.name, msg.TaskID, msg.ContextID, "", err), nil
+			return ag.refused(msg.TaskID, msg.ContextID, "", err), nil
 		}
 		return ag.took(replyResult(ag.name, msg.TaskID, r), msg.TaskID, r.ContextID), nil
 	case *a2a.Task:
 		if f != nil {
 			f.observe(r)
 		} else if err := checkIDs(string(r.ID), r.ContextID); err != nil {
-			return refused(ag.name, msg.TaskID, msg.ContextID, "", err), nil
+			return ag.refused(msg.TaskID, msg.ContextID, "", err), nil
 		} else {
 			f = ag.followTask(ctx, r, nil)
 		}
@@ -243,7 +243,7 @@ func (ag *agent) untaken(msg *a2a.Message, err error) agenttool.Result {
 			what += " " + toolRead + " shows the task."
 		}
 	}
-	return refused(ag.name, msg.TaskID, msg.ContextID, what, err)
+	return ag.refused(msg.TaskID, msg.ContextID, what, err)
 }
 
 // handBack is the result of a send that named a task: its end, when it has
@@ -276,19 +276,9 @@ func (a *Agents) read(ctx context.Context, args taskArgs) (agenttool.Result, err
 	t, err := ag.get(ctx, id)
 	ag.learned(id, t, err)
 	if err != nil {
-		return ag.unread(id, "", err), nil
+		return ag.refused(id, "", "", err), nil
 	}
 	return ag.words(taskResult(ag.name, t, nil, 0, nil), t.ID, t.ContextID), nil
-}
-
-// unread is the result of a read or a cancel of the task that failed, with what,
-// the server's words. The agent's own, when it answered, say whose they are.
-func (ag *agent) unread(id a2a.TaskID, what string, err error) agenttool.Result {
-	res := refused(ag.name, id, "", what, err)
-	if answered(err) {
-		res = ag.words(res, id, "")
-	}
-	return res
 }
 
 func (a *Agents) cancel(ctx context.Context, args taskArgs) (agenttool.Result, error) {
@@ -298,7 +288,7 @@ func (a *Agents) cancel(ctx context.Context, args taskArgs) (agenttool.Result, e
 	}
 	t, err := ag.cancel(ctx, id)
 	if err != nil {
-		return ag.unread(id, "The task was not cancelled.", err), nil
+		return ag.refused(id, "", "The task was not cancelled.", err), nil
 	}
 	res := agenttool.Text(line(ag.name, t.ID, stateWord(t.Status.State), t.ContextID) + "\nThe agent took the cancel; the state is what it says.")
 	res.Details = Reached{URL: ag.url, Task: string(t.ID), Context: t.ContextID, Cancel: CancelSent}

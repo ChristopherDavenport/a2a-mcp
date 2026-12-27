@@ -40,15 +40,15 @@ const (
 //
 // An agent_send that the agent took has one with a Relation, once for each
 // message: with the call's MCP task where there is one, and a message to a task
-// already working too. One that was refused, not sent, or of which it is not
-// known whether the agent took it, has none. A cancel the agent took has one
+// already working too. One that was not sent, or of which it is not known whether
+// the agent took it, has none. A cancel the agent took has one
 // with Cancel: an agent_cancel's, and that of an MCP task that ends cancelled
 // because its client cancelled it.
 //
 // An event and an agent_read's result have one that says whose words they give, by
-// URL, Task and Context, since they are of no call that began the work. So has the
-// answer of an agent that refused an agent_read or an agent_cancel, without the
-// Context.
+// URL, Task and Context, since they are of no call that began the work. So has an
+// agent's refusal of an agent_send, an agent_read or an agent_cancel, by URL and
+// the Task the call named, if any: with no Relation, since it took no work.
 //
 // The record of a result or an event that gives an agent's words has the Origins
 // the agent gave with them. That of the end of an MCP task has nothing else beside
