@@ -227,7 +227,9 @@ func (a *Agents) Add(name string, client *a2aclient.Client, card *a2a.AgentCard,
 }
 
 // Forget drops the agent and follows its tasks no longer: their MCP tasks
-// end saying so. The tasks are not cancelled.
+// end saying so. The tasks are not cancelled. The client and what the options
+// gave are held no longer than a call under way needs them, though the result
+// of an MCP task that has ended can be read until its time is up.
 func (a *Agents) Forget(name string) {
 	a.mu.Lock()
 	ag := a.agents[name]
@@ -237,6 +239,10 @@ func (a *Agents) Forget(name string) {
 		ag.forget()
 	}
 }
+
+// bare is what an ended follow needs of its agent, to name it: nothing that the
+// harness gave.
+func (ag *agent) bare() *agent { return &agent{set: ag.set, name: ag.name, url: ag.url} }
 
 func (a *Agents) agent(name string) (*agent, error) {
 	a.mu.Lock()

@@ -268,7 +268,8 @@ func handBack(ctx context.Context, f *follow) agenttool.Result {
 		res.Task = f
 	}
 	task, contextID := f.ids()
-	return f.agent.took(res, task, contextID)
+	ag, _ := f.reach()
+	return ag.took(res, task, contextID)
 }
 
 // head is the line a result of a task still followed begins with.
