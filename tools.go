@@ -168,7 +168,12 @@ func fileParts(files []fileArg) (parts []*a2a.Part, err error) {
 		case err != nil:
 			return nil, fmt.Errorf("the data of file %d is not base64; nothing was sent", i+1)
 		case len(data) == 0:
-			return nil, fmt.Errorf("file %d has no data; nothing was sent", i+1)
+			// An agent on a2a-go 0.3 refuses a message with one, as a parse error.
+			which := fmt.Sprintf("file %d", i+1)
+			if file.Name != "" {
+				which += " (" + strconv.Quote(cut(file.Name, maxID)) + ")"
+			}
+			return nil, fmt.Errorf("%s is empty; send the message without it. Nothing was sent", which)
 		case size > maxFileBytes:
 			return nil, fmt.Errorf("the files have more than %d MiB in all; nothing was sent", maxFileBytes>>20)
 		}
@@ -271,7 +276,7 @@ func (a *Agents) read(ctx context.Context, args taskArgs) (agenttool.Result, err
 	if err != nil {
 		return refused(ag.name, id, "", "", err), nil
 	}
-	return taskResult(ag.name, t, nil, nil), nil
+	return taskResult(ag.name, t, nil, 0, nil), nil
 }
 
 func (a *Agents) cancel(ctx context.Context, args taskArgs) (agenttool.Result, error) {

@@ -303,11 +303,12 @@ func TestFilesThatAreRefused(t *testing.T) {
 	r := newRig(t, a2amcp.Options{}, serveOptions{})
 	s := r.connect()
 	for name, c := range map[string]struct{ files, says string }{
-		"not base64":   {`{"data":"aGk="},{"name":"s3cret.txt","data":"s3cret!!"}`, "the data of file 2 is not base64"},
-		"no data":      {`{"name":"a.txt","data":""}`, "file 1 has no data"},
-		"data missing": {`{"name":"a.txt"}`, `missing properties: ["data"]`},
-		"too many":     {strings.TrimSuffix(strings.Repeat(`{"data":"aGk="},`, 11), ","), "11 files are more than the 10"},
-		"a url":        {`{"data":"aGk=","url":"https://x.example"}`, `unknown field "url"`},
+		"not base64":     {`{"data":"aGk="},{"name":"s3cret.txt","data":"s3cret!!"}`, "the data of file 2 is not base64"},
+		"empty":          {`{"data":"aGk="},{"name":"a.txt","data":""}`, `file 2 ("a.txt") is empty; send the message without it. Nothing was sent`},
+		"empty, no name": {`{"data":""}`, "file 1 is empty; send the message without it. Nothing was sent"},
+		"data missing":   {`{"name":"a.txt"}`, `missing properties: ["data"]`},
+		"too many":       {strings.TrimSuffix(strings.Repeat(`{"data":"aGk="},`, 11), ","), "11 files are more than the 10"},
+		"a url":          {`{"data":"aGk=","url":"https://x.example"}`, `unknown field "url"`},
 	} {
 		res := s.send("echo x", `"files":[`+c.files+`]`)
 		want(t, text(res), c.says)

@@ -25,7 +25,7 @@ agent names it soon after.
 `files` is a list of `{"name", "media_type", "data"}`, with `data` as base64:
 at most 10 files and 8 MiB in all, which as base64 fits the 16 MiB the MCP Go
 SDK takes of one message. Each goes to the agent after the text, whatever the
-card says the agent takes.
+card says the agent takes. An empty file is refused.
 
 Every result begins with one line naming the agent, the task, its state and
 the context. The agent's own words, its card included, are on lines marked
@@ -36,7 +36,14 @@ A client that subscribes to MCP events also gets, while the work goes on,
 artifact, from an agent that streams and marks the last chunk). They are
 copies, which a client may read before the result or after: the result holds
 what they carried, except that an artifact is only named there once the client
-has polled artifact events.
+has polled artifact events. An artifact is told when the task goes on after it,
+which is before the next message or artifact, or after a second. The answer an
+agent ends with is so in the result alone. A result holds the last 50 messages,
+and says how many it leaves out.
+
+A result says so when agentturn marks a task that completed as stopped short, or
+its answer as cut at its model's output limit. It is an error when there was no
+answer.
 
 One server is one caller: everyone on its connections shares its tasks and
 events. Give each caller a server of its own.

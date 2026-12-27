@@ -76,9 +76,15 @@ type follow struct {
 	withdraw context.CancelFunc
 	// decided is the last wait the harness decided.
 	decided *a2a.TaskStatus
-	// said is what the agent said while working, heard naming the last.
+	// said is what the agent said while working, heard naming the last, and
+	// left counts the first ones, no longer in said.
 	said  []string
 	heard string
+	left  int
+	// held is an artifact that is whole and not told: only one the task goes
+	// on after is, which telling, a timer, waits to see.
+	held    *a2a.Artifact
+	telling *time.Timer
 	// told is the text of each artifact an event has told.
 	told map[a2a.ArtifactID]string
 }
@@ -437,14 +443,18 @@ func (f *follow) say(m *a2a.Message) {
 		return
 	}
 	f.heard = key
+	f.tell()
 	f.emit(MessageEvent, key, map[string]any{"text": text})
 	f.said = append(f.said, text)
 	if len(f.said) > maxSaid {
 		f.said = f.said[1:]
+		f.left++
 	}
 }
 
-// artifact applies a chunk. The last one of an artifact tells it, whole.
+// artifact applies a chunk. The last one makes the artifact whole: it is held,
+// and told once the task has gone on after it. The answer an agent ends with is
+// so in the result alone.
 func (f *follow) artifact(e *a2a.TaskArtifactUpdateEvent) {
 	// The event's own artifact is not changed: a copy grows.
 	art := *e.Artifact
@@ -459,10 +469,29 @@ func (f *follow) artifact(e *a2a.TaskArtifactUpdateEvent) {
 		f.task.Artifacts[i] = &art
 	}
 	if e.LastChunk {
-		text := partsText(art.Parts, "", nil)
-		f.told[art.ID] = text
-		f.emit(ArtifactEvent, string(art.ID)+"/"+digest(text), map[string]any{"artifact": string(art.ID), "text": text})
+		f.tell()
+		f.held = &art
+		f.telling = time.AfterFunc(f.agent.set.tellAfter, func() {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if f.held == &art && !f.restsLocked() {
+				f.tell()
+			}
+		})
 	}
+}
+
+// tell tells the artifact that is held, when there is one. f.mu is held.
+func (f *follow) tell() {
+	art := f.held
+	if art == nil {
+		return
+	}
+	f.telling.Stop()
+	f.held = nil
+	text := partsText(art.Parts, "", nil)
+	f.told[art.ID] = text
+	f.emit(ArtifactEvent, string(art.ID)+"/"+digest(text), map[string]any{"artifact": string(art.ID), "text": text})
 }
 
 func digest(s string) string {
@@ -523,6 +552,13 @@ func (f *follow) finish(why string) {
 	if f.over {
 		return
 	}
+	if why != "" || f.task.Status.State == a2a.TaskStateCanceled {
+		// The end shows no artifact: one held is told, or never seen.
+		f.tell()
+	} else if f.held != nil {
+		f.telling.Stop()
+		f.held = nil
+	}
 	f.over, f.lost, f.updated = true, why, time.Now()
 	set := f.agent.set
 	set.mu.Lock()
@@ -546,13 +582,14 @@ func (f *follow) result() agenttool.Result {
 		}
 		return failure(line(f.agent.name, f.task.ID, state, f.task.ContextID) + "\n" + f.lost)
 	}
-	res := taskResult(f.agent.name, &f.task, f.said, func(a *a2a.Artifact) bool {
+	res := taskResult(f.agent.name, &f.task, f.said, f.left, func(a *a2a.Artifact) bool {
 		// A client that polls events gets an artifact as one, before this or
 		// after, though never a file's bytes.
 		text, told := f.told[a.ID]
 		return told && f.agent.set.polled.Load() && text == partsText(a.Parts, "", nil) && !hasFile(a.Parts)
 	})
-	res.IsError = s == a2a.TaskStateFailed || s == a2a.TaskStateRejected
+	_, _, none := short(&f.task)
+	res.IsError = s == a2a.TaskStateFailed || s == a2a.TaskStateRejected || none
 	return res
 }
 

@@ -1,8 +1,9 @@
 package a2amcp
 
-// What an agent says to its caller while it works, and an artifact that is
-// whole before the end, are MCP events: a copy of what the result
-// holds, which a client may read before the result or after. The end, a question and an approval are the MCP task's.
+// What an agent says to its caller while it works, and an artifact its task
+// goes on after, are MCP events: a copy of what the result holds, which a
+// client may read before the result or after. The end, a question and an
+// approval are the MCP task's.
 
 import (
 	"encoding/json"
@@ -17,10 +18,11 @@ const (
 	// MessageEvent is something an agent said while working. Its data
 	// has agent, task, context and text.
 	MessageEvent = "a2a.message"
-	// ArtifactEvent is an artifact that is whole while its task goes on.
-	// Its data has agent, task, context, artifact and text. For a client
-	// that polls them the result names such an artifact and does not repeat
-	// it.
+	// ArtifactEvent is an artifact that is whole, told when its task goes
+	// on after it: before the next message or whole artifact, or after a
+	// second. One the task ends or waits with is in the result alone. Its
+	// data has agent, task, context, artifact and text. For a client that
+	// polls them the result names such an artifact and does not repeat it.
 	ArtifactEvent = "a2a.artifact"
 )
 
@@ -35,7 +37,7 @@ func (a *Agents) addEvents(s *mcp.Server) (map[string]*mcpserver.EventType, erro
 	for _, def := range []mcpserver.EventDef{
 		{Name: MessageEvent, Description: "What an agent says while it works on a task of yours. The text is the agent's own."},
 		{
-			Name: ArtifactEvent, Description: "An artifact an agent made before its task ended, the text the agent's own. " +
+			Name: ArtifactEvent, Description: "An artifact an agent made while its task went on, the text the agent's own. " +
 				"An early artifact comes from agents that stream and mark the last chunk.",
 			// Match runs for each event a poll gives out, and for no other.
 			Match: func(mcpserver.EventContext, mcpserver.Event, json.RawMessage) bool {
