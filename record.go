@@ -34,7 +34,9 @@ const (
 // Reached is the record beside a result: the agent the call reached, in A2A's
 // own terms. Its JSON is the contract, for any harness. It crosses MCP as
 // agenttool's mcpserver sends a record: {"ns": ReachedNS, "data": the JSON as a
-// string} under mcpserver.RecordMetaKey in _meta.
+// string} under mcpserver.RecordMetaKey in _meta. agenttool's mcpclient takes a
+// record only of a namespace its host asked the server for, so such a host
+// connects with mcpclient.WithRecords(a2amcp.ReachedNS), and has none without.
 //
 // An agent_send that the agent took has one with a Relation, once for each
 // message: with the call's MCP task where there is one, and a message to a task

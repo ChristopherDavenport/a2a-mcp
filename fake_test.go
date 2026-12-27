@@ -785,7 +785,7 @@ func (r *rig) connect(opts ...mcpclient.Option) *session {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ss.Close() })
-	remote, err := mcpclient.Connect(context.Background(), ct, append([]mcpclient.Option{mcpclient.WithTasks()}, opts...)...)
+	remote, err := mcpclient.Connect(context.Background(), ct, append([]mcpclient.Option{mcpclient.WithTasks(), mcpclient.WithRecords(a2amcp.ReachedNS)}, opts...)...)
 	if err != nil {
 		t.Fatal(err)
 	}

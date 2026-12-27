@@ -182,6 +182,16 @@ agent took the message, and `agent_cancel`, with `cancel` in place of
 words has the `origins` the agent sent with them. No model reads `_meta`. `Reached` documents
 it.
 
+A Go host that connects with agenttool's `mcpclient` asks for the record, or
+gets none, of a result, a task's end or an event:
+
+```go
+remote, err := mcpclient.Connect(ctx, transport, mcpclient.WithTasks(), mcpclient.WithRecords(a2amcp.ReachedNS))
+```
+
+Ask only a server you know to be this one: a record is the server's word, and any
+server may send one of any namespace.
+
 ## After a restart
 
 A client that kept an MCP task's id finds the task again from a server that

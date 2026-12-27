@@ -7,7 +7,7 @@ versions may break the API.
 
 ## Unreleased
 
-- Added: a result says beside its text which agent the call reached, for a client that keeps a record of its calls: `Reached`, `{url, task, context, relation}` under the namespace `a2a-mcp:reached`, in `_meta`, where no model reads it. Each `agent_send` the agent took has one, with the call's MCP task too. One that was refused, not sent, or not known to be taken has none.
+- Added: a result says beside its text which agent the call reached, for a client that keeps a record of its calls: `Reached`, `{url, task, context, relation}` under the namespace `a2a-mcp:reached`, in `_meta`, where no model reads it. Each `agent_send` the agent took has one, with the call's MCP task too. One that was refused, not sent, or not known to be taken has none. A Go host with agenttool's `mcpclient` asks for it with `WithRecords(a2amcp.ReachedNS)`, or gets none.
 - Added: the same record says that a cancel was taken, with `cancel` `sent`: that of `agent_cancel`, and that of an MCP task its client cancelled. The second needs an agenttool that carries the record of a cancelled task, on both sides.
 - Added: the record beside an agent's words carries the `origins` the agent gave with them, a message's or an artifact's `agentturn.origin` as it came: with a result, the end of an MCP task, `agent_read`, and an event, in its `_meta`. They say where on the agent's own record the words were written, for the client's. Nothing here reads them, and no text or event data has one.
 - Added: `WithMessageMetadata`, an option of `Agents.Add`: a function of the harness's whose metadata goes with each message to that agent.
