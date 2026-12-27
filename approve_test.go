@@ -101,7 +101,7 @@ func TestAnApprovalIsDecidedByTheHarness(t *testing.T) {
 			if st.Status != agenttool.TaskWorking {
 				t.Errorf("status %s", st.Status)
 			}
-			read := text(w.s.task("read", w.task))
+			read := text(w.s.task("agent_read", w.task))
 			want(t, read, "approval or a sign-in")
 			refusal := w.s.send("yes", fmt.Sprintf(`"task":%q`, w.task))
 			want(t, text(refusal), "Nothing was sent")
@@ -114,7 +114,7 @@ func TestAnApprovalIsDecidedByTheHarness(t *testing.T) {
 			w.p.says <- &a2amcp.Decision{Approve: true}
 			final := ended(t, w.res)
 			want(t, final, "completed", "  | decided")
-			nothingShown(t, final, text(w.s.task("read", w.task)))
+			nothingShown(t, final, text(w.s.task("agent_read", w.task)))
 			d := w.agent.decisions()
 			if len(d) != 1 || len(d[0]) != 1 || d[0][0]["type"] != "agentturn.approval" || d[0][0]["call_id"] != "1" || d[0][0]["approve"] != true {
 				t.Errorf("the agent got %v", d)
@@ -209,7 +209,7 @@ func TestAWaitThatEndsWithdrawsTheQuestion(t *testing.T) {
 				w.s.t.Fatal(err)
 			}
 		},
-		"cancelled by the tool": func(w *waits) { w.s.task("cancel", w.task) },
+		"cancelled by the tool": func(w *waits) { w.s.task("agent_cancel", w.task) },
 		"ended by the agent": func(w *waits) {
 			if _, err := w.agent.client(w.s.t).CancelTask(ctx, &a2a.CancelTaskRequest{ID: a2a.TaskID(w.task)}); err != nil {
 				w.s.t.Fatal(err)
@@ -383,7 +383,7 @@ func TestARefusalReadBeforeItsReply(t *testing.T) {
 	w.p.says <- &a2amcp.Decision{Approve: true}
 	eventually(t, "the decision arrives", func() bool { return len(w.agent.decisions()) == 1 })
 	time.Sleep(50 * time.Millisecond)
-	w.s.task("read", w.task)
+	w.s.task("agent_read", w.task)
 	time.Sleep(50 * time.Millisecond)
 	if len(w.p.asked) != 0 {
 		t.Error("asked again before the reply")
@@ -407,7 +407,7 @@ func TestALateReadingOfADecidedWait(t *testing.T) {
 	w.agent.release("go")
 	time.Sleep(100 * time.Millisecond)
 	// The stored status is the decided wait still.
-	w.s.task("read", w.task)
+	w.s.task("agent_read", w.task)
 	// However long the agent then works in silence.
 	time.Sleep(600 * time.Millisecond)
 	if len(w.p.asked) != 0 {

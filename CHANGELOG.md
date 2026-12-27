@@ -5,6 +5,20 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Changed: the tools are `agents`, `agent_send`, `agent_read` and `agent_cancel`; `send`, `read` and `cancel` said nothing in a client that shows no prefix. Put the new names in allow-lists, prompts and whatever else names a tool.
+- Changed: `connect.Dial` takes a URL with a path as the agent's base and reads the card from `/.well-known/agent-card.json` under it, then, where that answers 404, from the URL itself. A path that ends in `.json` is the card's own. A URL that was the card's own is still found by the second try, unless something else answers under it; one that ends in `.json` is read as before.
+- Changed: an error a tool answers with names no URL, which may hold a secret: `[url]` stands for it.
+- Added: `files` of `agent_send`: files sent to the agent with a message, as base64, at most 10 and 8 MiB in all.
+- Added: `SplitTaskID`: the agent's name and the A2A task's id of an MCP task's id.
+- Fixed: a message to a working task that nothing follows no longer waits for the task's next event, and is no longer said not to be taken, when the agent speaks A2A 0.3.
+- Fixed: a message is said not to be taken only when the agent answered so. When the wait ran out, the call was cancelled or the connection failed, the result says that it is not known.
+- Fixed: a call cancelled before the agent named a task has the task cancelled if it is named soon after, where it went on unknown.
+- Fixed: a result that does not repeat an artifact says that its text comes in an `a2a.artifact` event, not that it came earlier: a client may read the result first.
+- Fixed: a card of A2A 0.3 with a `url` and no `preferredTransport` is taken as JSON-RPC, that version's default, and no longer refused as naming no endpoint.
+- Fixed: `agent_send` and `agent_cancel` are annotated as open-world, as the tools that read are, and as destructive, MCP's default.
+
 ## v0.0.1 - 2026-12-26
 
 - Added: the package `a2amcp`: A2A agents, by name, served to any MCP client through the tools `agents`, `send`, `read` and `cancel`. Work that goes on is an MCP task, which ends when the A2A task ends or waits. What an agent says while it works, and an artifact it streams before the end, are also MCP events.

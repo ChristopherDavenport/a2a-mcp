@@ -57,7 +57,7 @@ type fake struct {
 	// until "read" is released.
 	holdsReads bool
 	// bare has a resubscribe begin with no snapshot of the task, as a2a-go
-	// v0.3.15's does.
+	// v0.3.15's does, and with it the stream of a message a working task takes.
 	bare bool
 	// approvals are the parts of each decision received.
 	approvals [][]map[string]any
@@ -243,6 +243,18 @@ func (f *fake) Execute(ctx context.Context, x *a2asrv.ExecutorContext) iter.Seq2
 		case "never":
 			<-ctx.Done()
 			return
+		case "late", "rests":
+			// The task is named only once released.
+			if !wait(rest) {
+				return
+			}
+			if word == "rests" {
+				// Its first word is that it waits to be allowed a call.
+				t := a2a.NewSubmittedTask(x, x.Message)
+				t.Status = a2a.TaskStatus{State: a2a.TaskStateInputRequired, Message: escalate("one")}
+				yield(t, nil)
+				return
+			}
 		}
 		if x.StoredTask == nil && !yield(a2a.NewSubmittedTask(x, x.Message), nil) {
 			return
@@ -250,6 +262,8 @@ func (f *fake) Execute(ctx context.Context, x *a2asrv.ExecutorContext) iter.Seq2
 		switch word {
 		case "echo":
 			_ = status(a2a.TaskStateWorking, nil) && artifact(a2a.NewTextPart(rest)) && status(a2a.TaskStateCompleted, nil)
+		case "late":
+			_ = status(a2a.TaskStateWorking, nil) && wait(rest+" end")
 		case "slow":
 			_ = status(a2a.TaskStateWorking, nil) && wait(rest) && artifact(a2a.NewTextPart("done "+rest)) && status(a2a.TaskStateCompleted, nil)
 		case "chunks":
@@ -300,6 +314,16 @@ func (f *fake) Execute(ctx context.Context, x *a2asrv.ExecutorContext) iter.Seq2
 			status(a2a.TaskStateInputRequired, say("what is your name?"))
 		case "approve":
 			_ = status(a2a.TaskStateAuthRequired, say("sign in at https://secret.example/token")) && wait(rest)
+		case "pair":
+			// Two messages are taken, and the work ends once released.
+			ch := make(chan string, 4)
+			f.mu.Lock()
+			f.steers[x.TaskID] = ch
+			f.mu.Unlock()
+			if !status(a2a.TaskStateWorking, nil) {
+				return
+			}
+			_ = artifact(a2a.NewTextPart("both: "+<-ch+" "+<-ch)) && wait(rest) && status(a2a.TaskStateCompleted, nil)
 		case "steer", "turn", "cross":
 			ch := make(chan string, 4)
 			f.mu.Lock()
@@ -534,6 +558,12 @@ func (s steering) SendStreamingMessage(ctx context.Context, req *a2a.SendMessage
 			if serr != nil {
 				return func(yield func(a2a.Event, error) bool) { yield(nil, serr) }
 			}
+			s.f.mu.Lock()
+			bare := s.f.bare
+			s.f.mu.Unlock()
+			if ok && bare {
+				return s.SubscribeToTask(ctx, &a2a.SubscribeToTaskRequest{ID: req.Message.TaskID})
+			}
 			if ok {
 				return func(yield func(a2a.Event, error) bool) { yield(t, nil) }
 			}
@@ -749,7 +779,7 @@ func (s *session) send(input, extra string) agenttool.Result {
 	if extra != "" {
 		extra = "," + extra
 	}
-	return s.call("send", fmt.Sprintf(`{"agent":"fake","input":%q%s}`, input, extra))
+	return s.call("agent_send", fmt.Sprintf(`{"agent":"fake","input":%q%s}`, input, extra))
 }
 
 func (s *session) task(tool, id string) agenttool.Result {

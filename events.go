@@ -1,8 +1,8 @@
 package a2amcp
 
 // What an agent says to its caller while it works, and an artifact that is
-// whole before the end, are MCP events: an early copy of what the result
-// holds. The end, a question and an approval are the MCP task's.
+// whole before the end, are MCP events: a copy of what the result
+// holds, which a client may read before the result or after. The end, a question and an approval are the MCP task's.
 
 import (
 	"encoding/json"

@@ -332,7 +332,7 @@ func TestANameWithAnyMarks(t *testing.T) {
 		return r
 	}
 	old := set()
-	res := old.connect().call("send", fmt.Sprintf(`{"agent":%q,"input":"slow marks"}`, name))
+	res := old.connect().call("agent_send", fmt.Sprintf(`{"agent":%q,"input":"slow marks"}`, name))
 	if res.Task == nil {
 		t.Fatalf("no MCP task: %s", text(res))
 	}

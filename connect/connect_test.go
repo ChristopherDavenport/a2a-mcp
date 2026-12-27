@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"iter"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -153,6 +155,81 @@ func TestAnAgentThatSpeaks03(t *testing.T) {
 	})
 	if got := say(t, s.URL, "secret-token"); got != "heard hi" {
 		t.Errorf("answer %q", got)
+	}
+}
+
+// A2A 0.3's schema gives JSONRPC as the default of preferredTransport.
+func TestACardOf03ThatNamesNoTransport(t *testing.T) {
+	for name, more := range map[string]map[string]any{
+		"alone":              {},
+		"with no version":    {"protocolVersion": ""},
+		"with others listed": {"additionalInterfaces": []any{map[string]any{"url": "https://elsewhere.example", "transport": "GRPC"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := serve(t)
+			s.mux.Handle("/rpc", a2av0.NewJSONRPCHandler(a2asrv.NewHandler(echo{})))
+			card := map[string]any{"name": "echo", "protocolVersion": "0.3.0", "url": s.URL + "/rpc"}
+			maps.Copy(card, more)
+			s.mux.HandleFunc(a2asrv.WellKnownAgentCardPath, func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(card)
+			})
+			if got := say(t, s.URL, ""); got != "heard hi" {
+				t.Errorf("answer %q", got)
+			}
+		})
+	}
+}
+
+// Where the card is read, by the URL's path: under it, or at a .json itself,
+// and at the URL when nothing is under it.
+func TestWhereTheCardIsRead(t *testing.T) {
+	const under = "/.well-known/agent-card.json"
+	for name, c := range map[string]struct {
+		// path is the URL's, at the card's; with status under answers that
+		// for a card that is not there.
+		path, at string
+		status   int
+		asked    []string
+	}{
+		"no path":                  {"", under, 404, []string{under}},
+		"a path":                   {"/reviewer", "/reviewer" + under, 404, []string{"/reviewer" + under}},
+		"a slash after it":         {"/reviewer/", "/reviewer" + under, 404, []string{"/reviewer" + under}},
+		"a .json":                  {"/cards/reviewer.json", "/cards/reviewer.json", 404, []string{"/cards/reviewer.json"}},
+		"the url itself":           {"/reviewer", "/reviewer", 404, []string{"/reviewer" + under, "/reviewer"}},
+		"neither":                  {"/reviewer", "", 404, []string{"/reviewer" + under, "/reviewer"}},
+		"no path and no card":      {"/", "", 404, []string{under}},
+		"a .json that is not":      {"/reviewer.json", "", 404, []string{"/reviewer.json"}},
+		"another error is not 404": {"/reviewer", "/reviewer", 403, []string{"/reviewer" + under}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := serve(t).agent()
+			var asked []string
+			card := a2asrv.NewStaticAgentCardHandler(&a2a.AgentCard{Name: "echo", SupportedInterfaces: []*a2a.AgentInterface{
+				{URL: s.URL + "/rpc", ProtocolBinding: a2a.TransportProtocolJSONRPC, ProtocolVersion: a2a.Version},
+			}})
+			s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+				asked = append(asked, r.URL.Path)
+				if r.URL.RawQuery != "tenant=a" {
+					t.Errorf("%s has the query %q", r.URL.Path, r.URL.RawQuery)
+				}
+				if r.URL.Path != c.at {
+					w.WriteHeader(c.status)
+					return
+				}
+				card.ServeHTTP(w, r)
+			})
+			at := s.URL + c.path + "?tenant=a"
+			if found := c.at != "" && c.status == http.StatusNotFound; found {
+				if got := say(t, at, ""); got != "heard hi" {
+					t.Errorf("answer %q", got)
+				}
+			} else {
+				refused(t, at, "", fmt.Sprintf("status: %d", c.status))
+			}
+			if !slices.Equal(asked, c.asked) {
+				t.Errorf("asked %q", asked)
+			}
+		})
 	}
 }
 

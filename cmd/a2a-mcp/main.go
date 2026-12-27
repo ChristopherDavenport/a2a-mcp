@@ -57,6 +57,11 @@ const usage = `Usage: a2a-mcp <command>
   help                 print this
 `
 
+// maxLine is the most bytes of one MCP message. The SDK ends the connection on
+// a longer one, and its own bound is 16 MiB: this leaves room for an
+// agent_send with files of more than their 8 MiB to be refused in words.
+const maxLine = 64 << 20
+
 // stopSignals are the signals that end serve. SIGHUP is one only when it is
 // not ignored now: nohup starts a program with it ignored so that the program
 // outlives its terminal, and catching it would undo that.
@@ -121,7 +126,7 @@ func serve(args []string, stderr io.Writer) int {
 		server, err = agents.Server()
 	}
 	if err == nil {
-		err = server.Run(ctx, &mcp.StdioTransport{})
+		err = server.Run(ctx, &mcp.StdioTransport{MaxLineLength: maxLine})
 	}
 	if err != nil && ctx.Err() == nil {
 		fmt.Fprintf(stderr, "a2a-mcp: %v\n", err)
