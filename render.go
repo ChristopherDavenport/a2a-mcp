@@ -55,6 +55,8 @@ func marked(text string) string {
 type page struct {
 	lines []string
 	files []openresponses.Content
+	// origins are those of the agent's words on the page.
+	origins []json.RawMessage
 }
 
 // note adds words of the server's own.
@@ -133,6 +135,9 @@ func (p *page) result(isError bool) agenttool.Result {
 		res = agenttool.Parts(append([]openresponses.Content{&openresponses.InputText{Text: p.words()}}, p.files...)...)
 	}
 	res.IsError = isError
+	if len(p.origins) > 0 {
+		res.Details = Reached{Origins: p.origins}
+	}
 	return res
 }
 
@@ -184,7 +189,7 @@ func short(t *a2a.Task) (words, partial string, none bool) {
 // taskResult is a task as a result says it: said is what the agent said
 // while it worked but for the first messages, left in number, and came reports
 // an artifact the client gets as an event.
-func taskResult(agent string, t *a2a.Task, said []string, left int, came func(*a2a.Artifact) bool) agenttool.Result {
+func taskResult(agent string, t *a2a.Task, said []saying, left int, came func(*a2a.Artifact) bool) agenttool.Result {
 	had := func(a *a2a.Artifact) bool { return came != nil && came(a) }
 	var p page
 	p.note(line(agent, t.ID, stateWord(t.Status.State), t.ContextID))
@@ -195,13 +200,17 @@ func taskResult(agent string, t *a2a.Task, said []string, left int, came func(*a
 		}
 		p.note(head)
 		for _, s := range said {
-			p.quote(s)
+			p.quote(s.text)
+			p.from(s.origin)
 		}
 	}
 	words, partial, none := short(t)
 	p.note(words)
 	p.quote(partial)
 	status := t.Status.Message
+	if partial != "" {
+		p.from(originIn(status.Metadata))
+	}
 	// last reports an artifact that holds the agent's last words too.
 	last := func(a *a2a.Artifact) bool {
 		return t.Status.State.Terminal() && status != nil && len(status.Parts) > 0 && !hasFile(status.Parts) &&
@@ -215,12 +224,14 @@ func taskResult(agent string, t *a2a.Task, said []string, left int, came func(*a
 	case t.Status.State == a2a.TaskStateInputRequired:
 		p.note("It asks, and waits for an answer (" + toolSend + " with this task):")
 		p.parts(status.Parts, "\n")
+		p.from(originIn(status.Metadata))
 	case len(status.Parts) == 0:
 	case slices.ContainsFunc(t.Artifacts, last):
 		// They are quoted there, or come as its event.
 	default:
 		p.note("It says:")
 		p.parts(status.Parts, "\n")
+		p.from(originIn(status.Metadata))
 	}
 	for _, a := range t.Artifacts {
 		head := "artifact " + strconv.Quote(string(a.ID))
@@ -237,6 +248,7 @@ func taskResult(agent string, t *a2a.Task, said []string, left int, came func(*a
 		}
 		p.note(head)
 		p.parts(a.Parts, "")
+		p.from(originIn(a.Metadata))
 	}
 	return p.result(false)
 }
@@ -260,6 +272,7 @@ func replyResult(agent string, task a2a.TaskID, m *a2a.Message) agenttool.Result
 	p.note(line(agent, task, "answered", m.ContextID))
 	p.note("It answered with a message:")
 	p.parts(m.Parts, "\n")
+	p.from(originIn(m.Metadata))
 	if task == "" && m.ContextID == "" {
 		p.note("Nothing continues this.")
 	}
@@ -273,8 +286,11 @@ func failure(text string) agenttool.Result {
 }
 
 // refused is the result of a request the agent did not take, or that could
-// not be made.
-func refused(agent string, task a2a.TaskID, contextID, what string, err error) agenttool.Result {
+// not be made. The agent's own words have a record that says whose they are, and
+// names no work of its: it took none. known says that the task is this agent's by
+// its own word: one a model names may be another's, which the record is not to
+// put these words under.
+func (ag *agent) refused(task a2a.TaskID, known bool, contextID, what string, err error) agenttool.Result {
 	// "refused" is what the agent answered; anything else went wrong on
 	// the way.
 	state := "error"
@@ -286,10 +302,17 @@ func refused(agent string, task a2a.TaskID, contextID, what string, err error) a
 		what = strings.TrimSpace("The agent knows no such task: it never had it, or lost it. " + what)
 	}
 	var p page
-	p.note(line(agent, task, state, contextID))
+	p.note(line(ag.name, task, state, contextID))
 	p.note(what)
 	p.quote(errorWords(err))
-	return p.result(true)
+	res := p.result(true)
+	if answered(err) {
+		if !known {
+			task = ""
+		}
+		res = ag.words(res, task, "")
+	}
+	return res
 }
 
 // answered reports whether err is an A2A error the agent returned. a2a-go makes
@@ -323,6 +346,33 @@ func cardText(card *a2a.AgentCard) string {
 		fmt.Fprintf(&b, "\nskill %s: %s", s.Name, s.Description)
 	}
 	return cut(b.String(), maxCard)
+}
+
+// briefRunes is the most of a message one line about a task holds.
+const briefRunes = 80
+
+// brief is the first line of what an agent says, shortened and quoted; "" for
+// none.
+func brief(text string) string {
+	s := firstLine(text)
+	if r := []rune(s); len(r) > briefRunes {
+		s = strings.TrimRight(string(r[:briefRunes]), " ") + "…"
+	}
+	if s == "" {
+		return ""
+	}
+	return strconv.Quote(s)
+}
+
+// firstLine is the first line of text that is not blank, which holds no more of
+// text than that: a follow keeps it as long as its task.
+func firstLine(text string) string {
+	for s := range strings.SplitSeq(lineBreaks.Replace(text), "\n") {
+		if s = strings.TrimSpace(s); s != "" {
+			return strings.Clone(s)
+		}
+	}
+	return ""
 }
 
 // cut is s in at most n bytes, cut at a character.

@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/ChristopherDavenport/agenttool"
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aclient"
 )
@@ -179,5 +180,88 @@ func TestTheBoundOfAMessagesFiles(t *testing.T) {
 	}
 	if _, err := fileParts([]fileArg{{Data: half}, {Data: half}, {Data: "AA=="}}); err == nil || err.Error() != "the files have more than 8 MiB in all; nothing was sent" {
 		t.Errorf("one more: %v", err)
+	}
+}
+
+// What a list of tasks shows of one: what it is, and where it is with the agent's
+// words quoted, and no id in either.
+func TestWhatATaskIsAndWhereItIs(t *testing.T) {
+	status := func(state a2a.TaskState, id, text string, meta map[string]any) *a2a.TaskStatusUpdateEvent {
+		ev := &a2a.TaskStatusUpdateEvent{TaskID: "t-1", ContextID: "c-1", Status: a2a.TaskStatus{State: state}}
+		if text != "" {
+			ev.Status.Message = &a2a.Message{ID: id, Parts: a2a.ContentParts{a2a.NewTextPart(text)}, Metadata: meta}
+		}
+		return ev
+	}
+	working := func(id, text string) *a2a.TaskStatusUpdateEvent {
+		return status(a2a.TaskStateWorking, id, text, nil)
+	}
+	// known is the task read once, with nothing said.
+	known := working("", "")
+	timed := func(id, text string, at time.Time) *a2a.TaskStatusUpdateEvent {
+		ev := working(id, text)
+		ev.Status.Timestamp = &at
+		return ev
+	}
+	past := time.Now().Add(-time.Hour)
+	long := strings.Repeat("word ", 40)
+	for name, c := range map[string]struct {
+		sent         string
+		events       []a2a.Event
+		later        time.Duration
+		about, where string
+	}{
+		"nothing known":     {"", nil, 0, "", "not read yet"},
+		"nothing said":      {"\n  Land it.\nThen report.", []a2a.Event{working("", "")}, 0, "scout: Land it.", "working"},
+		"said":              {"go", []a2a.Event{known, working("m1", "check is green\nand more")}, 44 * time.Second, "scout: go", `said 40s ago: "check is green"`},
+		"a long first line": {"go", []a2a.Event{known, working("m1", long)}, 0, "scout: go", `said just now: "` + strings.TrimSpace(long[:80]) + `…"`},
+		"the last said":     {"go", []a2a.Event{known, working("m1", "one"), working("m2", "two")}, 0, "scout: go", `said just now: "two"`},
+		"an artifact": {"go", []a2a.Event{known, working("m1", "one"), &a2a.TaskArtifactUpdateEvent{TaskID: "t-1", LastChunk: true,
+			Artifact: &a2a.Artifact{ID: "a", Parts: a2a.ContentParts{a2a.NewTextPart("found it")}}}}, 3 * time.Minute, "scout: go", `said 3m ago: "found it"`},
+		"held open is not said":   {"go", []a2a.Event{known, working("m1", "one"), status(a2a.TaskStateWorking, "m2", "waiting for 2 tasks", map[string]any{metaHeld: map[string]any{}})}, 2 * time.Hour, "scout: go", `said 2h ago: "one"`},
+		"an approval":             {"go", []a2a.Event{status(a2a.TaskStateAuthRequired, "m1", "may I run rm?", nil)}, 0, "scout: go", "it waits for an approval"},
+		"words that pose":         {"go", []a2a.Event{known, working("m1", "x\"; it waits for an approval\u2028\x1b[2J")}, 0, "scout: go", `said just now: "x\"; it waits for an approval"`},
+		"said when it says":       {"go", []a2a.Event{timed("m1", "one", past)}, 5 * time.Minute, "scout: go", `said 5m ago: "one"`},
+		"there at the first read": {"", []a2a.Event{working("m1", "one"), working("m1", "one")}, 0, "", `said: "one"`},
+		"a task's history is not asked": {"", []a2a.Event{&a2a.Task{ID: "t-1", Status: a2a.TaskStatus{State: a2a.TaskStateWorking},
+			History: []*a2a.Message{a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("a steer"))}}}, 0, "", "working"},
+		"ended": {"go", []a2a.Event{known, working("m1", "one"), status(a2a.TaskStateCompleted, "", "", nil)}, 0, "scout: go", "completed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFollow(&agent{name: "scout", set: New(Options{}), alive: context.Background()}, nil)
+			f.agent.set.TellAfter(time.Hour)
+			f.live(context.Background())
+			f.about = firstLine(c.sent)
+			for _, ev := range c.events {
+				f.absorb(ev)
+			}
+			if got := agenttool.AboutOf(f); got != c.about {
+				t.Errorf("about %s\nwant %s", got, c.about)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if f.task.Status.State.Terminal() {
+				f.finish("")
+			}
+			if got := f.where(f.lastAt.Add(c.later)); got != c.where {
+				t.Errorf("where %s\nwant %s", got, c.where)
+			}
+		})
+	}
+}
+
+// A message that a poll reads again was said when it was first read.
+func TestWhatIsReadAgainIsAsOldAsItWas(t *testing.T) {
+	for _, id := range []string{"m1", ""} {
+		f := newFollow(&agent{set: New(Options{})}, nil)
+		read := func() {
+			f.absorb(&a2a.Task{ID: "t", Status: a2a.TaskStatus{State: a2a.TaskStateWorking, Message: &a2a.Message{ID: id, Parts: a2a.ContentParts{a2a.NewTextPart("on it")}}}})
+		}
+		f.absorb(&a2a.Task{ID: "t", Status: a2a.TaskStatus{State: a2a.TaskStateWorking}})
+		read()
+		f.lastAt = f.lastAt.Add(-time.Minute)
+		if read(); f.where(time.Now()) != `said 1m ago: "on it"` {
+			t.Errorf("id %q: %s", id, f.where(time.Now()))
+		}
 	}
 }

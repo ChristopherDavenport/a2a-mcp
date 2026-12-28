@@ -171,6 +171,29 @@ that it waits, as every wait does without `Approve`, the command's included.
 It is then settled at the agent, outside this server, or the task is cancelled
 with `agent_cancel`; use `agent_read` to see how it went on.
 
+## Which agent a call reached
+
+A result carries, beside its text, a record for a client that keeps one of its
+calls: `{url, task, context, relation}`, as JSON under the namespace
+`a2a-mcp:reached`, in `_meta` under
+`io.github.christopherdavenport.agenttool/record`. `agent_send` has it when the
+agent took the message, and `agent_cancel`, with `cancel` in place of
+`relation`, when it took the cancel. Every event and every `agent_read` has
+one, naming the agent, the task and the context its words are of, and an agent's
+refusal one with the `url`, and the `task` when it is known to be that agent's. A
+result or an event that gives an agent's words has the `origins` the agent sent
+with them. No model reads `_meta`. `Reached` documents it.
+
+A Go host that connects with agenttool's `mcpclient` asks for the record, or
+gets none, of a result, a task's end or an event:
+
+```go
+remote, err := mcpclient.Connect(ctx, transport, mcpclient.WithTasks(), mcpclient.WithRecords(a2amcp.ReachedNS))
+```
+
+Ask only a server you know to be this one: a record is the server's word, and any
+server may send one of any namespace.
+
 ## After a restart
 
 A client that kept an MCP task's id finds the task again from a server that

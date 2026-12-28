@@ -65,6 +65,9 @@ const (
 	// metaMessage, true on a working status message, says the message is
 	// said to the caller and is not progress.
 	metaMessage = "agentturn.message"
+	// metaHeld, on a working status message, says the task is only held open
+	// for work the agent has going: the words are its front's, not its own.
+	metaHeld = "agentturn.held"
 	// metaSteer, true on a message to a working task, says it is for that
 	// work and is not the answer to a question.
 	metaSteer = "agentturn.steer"
@@ -81,6 +84,10 @@ const (
 	// metaIncomplete, on the same, says the answer was cut at the model's
 	// output limit: the "reason".
 	metaIncomplete = "agentturn.incomplete"
+	// metaOrigin, on a message or an artifact, says where on the agent's own
+	// record its words were written: an object that is not read here, only
+	// passed on beside the words ([Reached]).
+	metaOrigin = "agentturn.origin"
 	// approvalType is the "type" of a data part that decides one of the
 	// calls.
 	approvalType = "agentturn.approval"
@@ -148,6 +155,10 @@ type agent struct {
 	name   string
 	client *a2aclient.Client
 	card   *a2a.AgentCard
+	// metadata is [WithMessageMetadata]'s.
+	metadata func(context.Context, *a2a.Message) map[string]any
+	// url is the client's endpoint, "" when it is not known.
+	url string
 	// alive is done once the agent is forgotten, which forget does.
 	alive   context.Context
 	forget  context.CancelFunc
@@ -163,10 +174,38 @@ func New(o Options) *Agents {
 	return &Agents{opts: o, tellAfter: time.Second, agents: map[string]*agent{}}
 }
 
+// AgentOption tunes one agent of [Agents.Add].
+type AgentOption func(*agent)
+
+// WithMessageMetadata has fn give metadata to add to each message sent to the
+// agent, a decision of [Options.Approve]'s included: a harness's own words to
+// an agent it made or trusts, which nothing here reads. A key the message has
+// already stays as it is. fn is given the message, which it does not change:
+// the values of the context a client called a tool under do not cross MCP, so
+// it is by the message's context and task that a harness knows its call. ctx is
+// the server's, of the call or the task's.
+func WithMessageMetadata(fn func(ctx context.Context, msg *a2a.Message) map[string]any) AgentOption {
+	return func(ag *agent) { ag.metadata = fn }
+}
+
+// addressed is msg with the harness's metadata.
+func (ag *agent) addressed(ctx context.Context, msg *a2a.Message) *a2a.Message {
+	if ag.metadata != nil {
+		for k, v := range ag.metadata(ctx, msg) {
+			if _, has := msg.Metadata[k]; !has {
+				msg.SetMeta(k, v)
+			}
+		}
+	}
+	return msg
+}
+
 // Add adds an agent under name, reached through client and described by
 // card, which are a2a-go/v2's: a caller is tied to that major version. It may
-// be called while serving. Package connect makes both from a URL.
-func (a *Agents) Add(name string, client *a2aclient.Client, card *a2a.AgentCard) error {
+// be called while serving. Package connect makes both from a URL. A client that
+// holds no card, made from an endpoint alone, holds this one afterwards when it
+// lists that endpoint, and the client's interceptors are given it with a call.
+func (a *Agents) Add(name string, client *a2aclient.Client, card *a2a.AgentCard, opts ...AgentOption) error {
 	if name == "" || len(name) > maxID {
 		return fmt.Errorf("a2amcp: an agent's name has 1 to %d bytes", maxID)
 	}
@@ -179,12 +218,18 @@ func (a *Agents) Add(name string, client *a2aclient.Client, card *a2a.AgentCard)
 		return fmt.Errorf("a2amcp: agent %q is added already", name)
 	}
 	alive, forget := context.WithCancel(context.Background())
-	a.agents[name] = &agent{set: a, name: name, client: client, card: card, alive: alive, forget: forget, follows: map[a2a.TaskID]*follow{}}
+	ag := &agent{set: a, name: name, client: client, card: card, url: endpoint(client, card), alive: alive, forget: forget, follows: map[a2a.TaskID]*follow{}}
+	for _, opt := range opts {
+		opt(ag)
+	}
+	a.agents[name] = ag
 	return nil
 }
 
 // Forget drops the agent and follows its tasks no longer: their MCP tasks
-// end saying so. The tasks are not cancelled.
+// end saying so. The tasks are not cancelled. The client and what the options
+// gave are held no longer than a call under way needs them, though the result
+// of an MCP task that has ended can be read until its time is up.
 func (a *Agents) Forget(name string) {
 	a.mu.Lock()
 	ag := a.agents[name]
@@ -194,6 +239,10 @@ func (a *Agents) Forget(name string) {
 		ag.forget()
 	}
 }
+
+// bare is what an ended follow needs of its agent, to name it: nothing that the
+// harness gave.
+func (ag *agent) bare() *agent { return &agent{set: ag.set, name: ag.name, url: ag.url} }
 
 func (a *Agents) agent(name string) (*agent, error) {
 	a.mu.Lock()

@@ -59,6 +59,48 @@ a task waits on; its answer goes to the agent over A2A. To a model, and to
 every MCP client, the task only waits or works: no question, no `_meta`, no
 event and no tool is about an approval.
 
+## A task says what it is and where it is
+
+A client that lists its MCP tasks shows a line for each. The ids are in the MCP
+task's id and in the first result, and tell whoever reads a list nothing. So a
+task says two things in their place. What it is, fixed (agenttool's `TaskAbout`):
+the agent's name and the first line of what was sent. And where it is, its status
+message: the last thing the agent said, progress included, quoted, with how long
+ago that was. The age moves in steps, since a client may take a new message for
+news. It is counted from the time the agent gives with its status; words with no
+time that were there when the task was first read are given without an age. A
+follow found again after a restart sent nothing, so it does not say what the task
+is about. The client has its call, which does.
+
+## Whom a call reached is beside the result
+
+A harness that records its calls wants to know which agent one reached, and
+the text is for a model. So the result of a message an agent took carries a
+record in `_meta`: the endpoint, the task and the context, in A2A's own terms,
+under a namespace of this module's. The server knows no session format, and what
+a client makes of the record is the client's. A message to a task already
+working has one too: it is a call of its own. A message refused, or of which
+nobody knows whether it was taken, reached no one as far as the record can say.
+The words a refusal quotes are the agent's all the same, so its record says whose
+they are, and names no work.
+A client that keeps records asks for the namespace of this server alone
+(`mcpclient.WithRecords(a2amcp.ReachedNS)`), since any server could send one.
+
+The endpoint is the one the client was made for. A card may list several, and
+an agent writes its own card.
+
+An agent may say, with its words, where on its own record they were written.
+That is passed on beside them and read by nobody here: it goes in the record or
+an event's `_meta`, never in a text or an event's data, both of which a model
+reads. It is an agent's word, and what it is worth is the client's to decide.
+
+The other way, a harness may have something to tell an agent it made: a function
+it gives with the agent adds metadata to each message. The function is given the
+message and not the client's call, whose context stops at MCP.
+
+A call given up before the agent named a task has its task cancelled once it
+is named, and nothing says so: the call is over, and no result carries it.
+
 ## It reads before it subscribes
 
 After a message's own stream, a follow reads the task and only then takes its

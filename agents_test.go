@@ -210,8 +210,9 @@ func TestCancelFromTheMCPSide(t *testing.T) {
 	if err := res.Task.Cancel(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if st := end(t, res); st.Status != agenttool.TaskCancelled {
-		t.Errorf("status %s", st.Status)
+	// It has no result, so its message names it.
+	if st := end(t, res); st.Status != agenttool.TaskCancelled || !strings.HasPrefix(st.Message, fmt.Sprintf(`agent "fake"; task %q canceled; context "`, task)) {
+		t.Errorf("status %s: %s", st.Status, st.Message)
 	}
 	eventually(t, "the agent is told", func() bool { c := r.agent.cancels(); return len(c) == 1 && string(c[0]) == task })
 	want(t, text(s.task("agent_read", task)), "canceled")
@@ -443,6 +444,13 @@ func TestReadShowsTheProgress(t *testing.T) {
 	res := s.send("report now", "")
 	task, _ := ids(t, res)
 	eventually(t, "the progress", func() bool { return strings.Contains(text(s.task("agent_read", task)), "  | progress 40%") })
+	// A client's list of its MCP tasks shows it too, and what was asked.
+	eventually(t, "the MCP task's status message", func() bool {
+		return strings.HasPrefix(state(t, res.Task).Message, `said just now: "`)
+	})
+	if about := agenttool.AboutOf(res.Task); about != "fake: report now" {
+		t.Errorf("the MCP task is about %q", about)
+	}
 	r.agent.release("now")
 	ended(t, res)
 }

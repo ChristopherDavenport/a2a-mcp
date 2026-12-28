@@ -45,6 +45,9 @@ const (
 )
 
 type follow struct {
+	// agent is guarded by mu from live on. Once the follow is over it is bare,
+	// so that an MCP task whose result may still be read holds nothing of a
+	// forgotten agent; what calls the agent has one from before.
 	agent *agent
 	// ctx is the following's, and stop ends it.
 	ctx  context.Context
@@ -66,6 +69,8 @@ type follow struct {
 	// dropped is set when the call that began the work was cancelled before
 	// it had an answer: the work is only to be cancelled.
 	dropped bool
+	// canceled is set when the agent took a cancel of the MCP task.
+	canceled atomic.Bool
 	// handed is set when the client was given the follow's MCP task.
 	handed atomic.Bool
 	// asked is the question this follow's message answers, until the task is
@@ -78,9 +83,16 @@ type follow struct {
 	decided *a2a.TaskStatus
 	// said is what the agent said while working, heard naming the last, and
 	// left counts the first ones, no longer in said.
-	said  []string
+	said  []saying
 	heard string
 	left  int
+	// about is the first line of the message that began the stretch, "" when it
+	// is not known. last is what the agent said last while working, progress and
+	// artifacts too, brief, lastKey names it and lastAt is when it was said, zero
+	// when that is not known. read is set once anything of the task was.
+	about, last, lastKey string
+	lastAt               time.Time
+	read                 bool
 	// held is an artifact that is whole and not told: only one the task goes
 	// on after is, which telling, a timer, waits to see.
 	held    *a2a.Artifact
@@ -107,26 +119,27 @@ type opened struct {
 // open sends req and returns once the agent has answered with a message,
 // which is returned, or named a task, which is then followed.
 func (f *follow) open(ctx context.Context, req *a2a.SendMessageRequest) (*a2a.Message, error) {
+	ag := f.agent
 	forgotten := f.live(ctx)
 	first := make(chan opened, 1)
 	go func() {
 		defer forgotten()
-		f.run(f.ctx, req, first)
+		f.run(f.ctx, ag, req, first)
 	}()
-	wctx, cancel := context.WithTimeout(ctx, f.agent.set.opts.Wait)
+	wctx, cancel := context.WithTimeout(ctx, ag.set.opts.Wait)
 	defer cancel()
 	select {
 	case o := <-first:
 		return o.reply, o.err
 	case <-wctx.Done():
-		err := fmt.Errorf("the agent did not answer within %s", f.agent.set.opts.Wait)
+		err := fmt.Errorf("the agent did not answer within %s", ag.set.opts.Wait)
 		if ctx.Err() != nil {
 			err = errors.New("the call was cancelled before the agent answered")
 			if req.Message.TaskID == "" {
 				f.mu.Lock()
 				f.dropped = true
 				f.mu.Unlock()
-				go f.drop(first)
+				go f.drop(ag, first)
 				return nil, fmt.Errorf("%w; a task it names now is cancelled", err)
 			}
 		}
@@ -138,17 +151,17 @@ func (f *follow) open(ctx context.Context, req *a2a.SendMessageRequest) (*a2a.Me
 // drop waits, for a time, for the agent to name a task for a cancelled call's
 // message, and has it cancelled. The message named none, and A2A lets an agent
 // name no existing one there: the task is the call's own.
-func (f *follow) drop(first <-chan opened) {
+func (f *follow) drop(ag *agent, first <-chan opened) {
 	select {
 	case o := <-first:
 		if o.err == nil && o.reply == nil {
 			// The follow is over already when the task's first word was a rest.
-			ctx, cancel := context.WithTimeout(f.agent.alive, readTimeout)
+			ctx, cancel := context.WithTimeout(ag.alive, readTimeout)
 			defer cancel()
-			_, _ = f.agent.cancel(ctx, f.id())
+			_, _ = ag.cancel(ctx, f.id())
 		}
 	case <-time.After(readTimeout):
-	case <-f.agent.alive.Done():
+	case <-ag.alive.Done():
 	}
 	f.lose("The call was cancelled.")
 }
@@ -171,15 +184,16 @@ func (f *follow) track(ev a2a.Event) {
 	}
 	// However long the stream is silent, an answer not taken is not waited
 	// for past Wait.
-	f.await(asked, time.Until(f.created.Add(f.agent.set.opts.Wait)))
+	ag, _ := f.reach()
+	f.await(asked, time.Until(f.created.Add(ag.set.opts.Wait)))
 }
 
 // followTask follows a task that is known, sending nothing: from what t says
-// on, asked being a question it may still show. With none asked, a follow of
-// the task there already is told t and returned.
-func (ag *agent) followTask(ctx context.Context, t *a2a.Task, asked *a2a.TaskStatus) *follow {
+// on, asked being a question it may still show and msg what was sent to it. With
+// none asked, a follow of the task there already is told t and returned.
+func (ag *agent) followTask(ctx context.Context, t *a2a.Task, asked *a2a.TaskStatus, msg *a2a.Message) *follow {
 	f := newFollow(ag, asked)
-	f.task.ID = t.ID
+	f.task.ID, f.about = t.ID, firstLine(partsText(msg.Parts, "\n", nil))
 	unhook := f.live(ctx)
 	if running := f.register(asked == nil); running != f {
 		unhook()
@@ -190,15 +204,15 @@ func (ag *agent) followTask(ctx context.Context, t *a2a.Task, asked *a2a.TaskSta
 	f.track(t)
 	go func() {
 		defer unhook()
-		f.follow(f.ctx)
+		f.follow(f.ctx, ag)
 	}()
 	return f
 }
 
-func (f *follow) run(ctx context.Context, req *a2a.SendMessageRequest, first chan<- opened) {
+func (f *follow) run(ctx context.Context, ag *agent, req *a2a.SendMessageRequest, first chan<- opened) {
 	defer f.stop()
 	named := false
-	for ev, err := range f.agent.stream(ctx, req) {
+	for ev, err := range ag.stream(ctx, req) {
 		if !named {
 			if err != nil {
 				first <- opened{err: err}
@@ -228,12 +242,11 @@ func (f *follow) run(ctx context.Context, req *a2a.SendMessageRequest, first cha
 		first <- opened{err: errors.New("the agent ended without answering")}
 		return
 	}
-	f.follow(ctx)
+	f.follow(ctx, ag)
 }
 
 // follow goes on with a task whose first stream has ended.
-func (f *follow) follow(ctx context.Context) {
-	ag := f.agent
+func (f *follow) follow(ctx context.Context, ag *agent) {
 	pause := firstPoll
 	id := f.id()
 	// failing is when reads of the task began to fail, zero while they do
@@ -320,15 +333,28 @@ func (f *follow) question() (q *a2a.TaskStatus) {
 }
 
 func (f *follow) isOver() bool {
+	_, over := f.reach()
+	return over
+}
+
+// reach is the follow's agent, and whether the follow is over: the agent is
+// then not to be called.
+func (f *follow) reach() (ag *agent, over bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.over
+	return f.agent, f.over
 }
 
 func (f *follow) id() a2a.TaskID {
+	task, _ := f.ids()
+	return task
+}
+
+// ids are the task's and its context's.
+func (f *follow) ids() (a2a.TaskID, string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.task.ID
+	return f.task.ID, f.task.ContextID
 }
 
 // register lets a later send join the follow, while it is not over. With
@@ -389,7 +415,7 @@ func (f *follow) absorb(ev a2a.Event) bool {
 	case *a2a.Message:
 		f.say(e)
 	}
-	f.updated = time.Now()
+	f.updated, f.read = time.Now(), true
 	f.askLocked()
 	return f.over || f.restsLocked()
 }
@@ -415,6 +441,10 @@ func (f *follow) status(s a2a.TaskStatus) {
 		f.asked, f.withdraw = nil, nil
 	}
 	if s.State == a2a.TaskStateWorking && s.Message != nil {
+		if s.Message.Metadata[metaHeld] == nil {
+			text := partsText(s.Message.Parts, "\n", nil)
+			f.spoke(cmp.Or(s.Message.ID, digest(text)), text, s.Timestamp)
+		}
 		if said, _ := s.Message.Metadata[metaMessage].(bool); said {
 			f.say(s.Message)
 		}
@@ -443,12 +473,31 @@ func (f *follow) say(m *a2a.Message) {
 		return
 	}
 	f.heard = key
+	f.spoke(key, text, nil)
 	f.tell()
-	f.emit(MessageEvent, key, map[string]any{"text": text})
-	f.said = append(f.said, text)
+	origin := originIn(m.Metadata)
+	f.emit(MessageEvent, key, map[string]any{"text": text}, origin)
+	f.said = append(f.said, saying{text, origin})
 	if len(f.said) > maxSaid {
 		f.said = f.said[1:]
 		f.left++
+	}
+}
+
+// spoke keeps text, named by key, as what the agent said last, at the time it gives.
+// Without one it is said as it is heard, but for words that were there when the
+// task was first read: how old those are is not known. One read again is as old as
+// it was.
+func (f *follow) spoke(key, text string, at *time.Time) {
+	if text = brief(text); text == "" || key == f.lastKey {
+		return
+	}
+	f.last, f.lastKey, f.lastAt = text, key, time.Time{}
+	switch {
+	case at != nil:
+		f.lastAt = *at
+	case f.read:
+		f.lastAt = time.Now()
 	}
 }
 
@@ -470,6 +519,7 @@ func (f *follow) artifact(e *a2a.TaskArtifactUpdateEvent) {
 	}
 	if e.LastChunk {
 		f.tell()
+		f.spoke(string(art.ID), partsText(art.Parts, "", nil), nil)
 		f.held = &art
 		f.telling = time.AfterFunc(f.agent.set.tellAfter, func() {
 			f.mu.Lock()
@@ -491,7 +541,7 @@ func (f *follow) tell() {
 	f.held = nil
 	text := partsText(art.Parts, "", nil)
 	f.told[art.ID] = text
-	f.emit(ArtifactEvent, string(art.ID)+"/"+digest(text), map[string]any{"artifact": string(art.ID), "text": text})
+	f.emit(ArtifactEvent, string(art.ID)+"/"+digest(text), map[string]any{"artifact": string(art.ID), "text": text}, originIn(art.Metadata))
 }
 
 func digest(s string) string {
@@ -532,12 +582,13 @@ func (f *follow) await(asked *a2a.TaskStatus, d time.Duration) {
 // settle ends the follow of a task that rests. The task is read once
 // more: a stream may not have carried all that was made before.
 func (f *follow) settle() {
-	if f.isOver() {
+	ag, over := f.reach()
+	if over {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
 	defer cancel()
-	t, err := f.agent.get(ctx, f.id())
+	t, err := ag.get(ctx, f.id())
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.over && err == nil && t.Status.State == f.task.Status.State {
@@ -566,6 +617,7 @@ func (f *follow) finish(why string) {
 		delete(f.agent.follows, f.task.ID)
 	}
 	set.mu.Unlock()
+	f.agent = f.agent.bare()
 	close(f.done)
 	f.stop()
 }
@@ -590,15 +642,20 @@ func (f *follow) result() agenttool.Result {
 	})
 	_, _, none := short(&f.task)
 	res.IsError = s == a2a.TaskStateFailed || s == a2a.TaskStateRejected || none
-	return res
+	return f.agent.told(res, f.task.ID, f.task.ContextID)
 }
 
 // ID implements agenttool.Task, and is the MCP task's: the agent's name, the
 // A2A task's id and a part of this follow's own, an A2A task having one
 // follow for each stretch of its work. Each is escaped, so find reads them
 // back whatever bytes they hold.
-func (f *follow) ID() string { return f.handle(f.id()) }
+func (f *follow) ID() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.handle(f.task.ID)
+}
 
+// handle is the follow's ID with task as the A2A task's. f.mu is held.
 func (f *follow) handle(task a2a.TaskID) string {
 	return url.PathEscape(f.agent.name) + "/" + url.PathEscape(string(task)) + "/" + f.own
 }
@@ -653,7 +710,7 @@ func (a *Agents) find(ctx context.Context, id string) (agenttool.Task, error) {
 	// has not lost the task.
 	go func() {
 		defer unhook()
-		f.follow(f.ctx)
+		f.follow(f.ctx, ag)
 	}()
 	return f, nil
 }
@@ -667,33 +724,108 @@ func (f *follow) State(context.Context) (agenttool.TaskState, error) {
 	defer f.mu.Unlock()
 	st := agenttool.TaskState{
 		ID: f.handle(f.task.ID), Status: agenttool.TaskWorking, Created: f.created, Updated: f.updated,
-		Message: line(f.agent.name, f.task.ID, stateWord(f.task.Status.State), f.task.ContextID),
+		Message: f.where(time.Now()),
 	}
 	switch {
 	case !f.over:
-		if f.task.Status.State == a2a.TaskStateUnspecified {
-			// Found while its agent is away: nothing is known of it yet.
-			st.Message = fmt.Sprintf("agent %q; task %q; not read yet", f.agent.name, f.task.ID)
-		}
-		if approval(f.task.Status) {
-			st.Message += "; it waits for an approval"
-		}
 	case f.lost == "" && f.task.Status.State == a2a.TaskStateCanceled:
-		st.Status = agenttool.TaskCancelled
+		// It has no result: whoever began it is told of the end by this.
+		st.Status, st.Message = agenttool.TaskCancelled, line(f.agent.name, f.task.ID, stateWord(f.task.Status.State), f.task.ContextID)
+		if f.canceled.Load() {
+			st.Result = &agenttool.Result{Details: f.cancelSent(Reached{})}
+		}
 	default:
 		res := f.result()
+		if f.canceled.Load() {
+			// It ended some other way all the same.
+			said, _ := res.Details.(Reached)
+			res.Details = f.cancelSent(said)
+		}
 		st.Status, st.Result = agenttool.TaskCompleted, &res
 	}
 	return st, nil
 }
 
+// About implements agenttool.TaskAbout: the agent's name and what it was sent, or
+// nothing for a task found again. The client has its call, which says more than a
+// name.
+func (f *follow) About() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.about == "" {
+		return ""
+	}
+	return f.agent.name + ": " + f.about
+}
+
+// where says where the work is, for whoever lists tasks: the ids are the task's own
+// id's, and in the result that began it, and About says what it is. What the agent
+// says is quoted. f.mu is held.
+func (f *follow) where(now time.Time) string {
+	var out []string
+	add := func(s string) {
+		if s != "" {
+			out = append(out, s)
+		}
+	}
+	switch s := f.task.Status.State; {
+	case f.over && f.lost != "":
+		add("lost")
+	case f.over:
+		add(stateWord(s))
+	case s == a2a.TaskStateUnspecified:
+		// Found while its agent is away: nothing is known of it yet.
+		add("not read yet")
+	default:
+		if f.last != "" {
+			when := ""
+			if !f.lastAt.IsZero() {
+				when = " " + ago(now.Sub(f.lastAt))
+			}
+			add("said" + when + ": " + f.last)
+		}
+		if approval(f.task.Status) {
+			add("it waits for an approval")
+		}
+	}
+	return cmp.Or(strings.Join(out, "; "), "working")
+}
+
+// ago is how long ago d is, in steps coarse enough that a client that reads often
+// is not told something new each time.
+func ago(d time.Duration) string {
+	switch {
+	case d < 10*time.Second:
+		return "just now"
+	case d < time.Minute:
+		return fmt.Sprintf("%ds ago", int(d/(10*time.Second))*10)
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d/time.Minute))
+	}
+	return fmt.Sprintf("%dh ago", int(d/time.Hour))
+}
+
+// cancelSent is r, the record of the task's end, saying that the agent took a
+// cancel. f.mu is held.
+func (f *follow) cancelSent(r Reached) Reached {
+	r.URL, r.Task, r.Context, r.Cancel = f.agent.url, string(f.task.ID), f.task.ContextID, CancelSent
+	return r
+}
+
 // Cancel implements agenttool.Task: it asks the agent to cancel the A2A
 // task. How the task ended is what the agent says.
 func (f *follow) Cancel(ctx context.Context) error {
-	if f.isOver() {
+	ag, over := f.reach()
+	if over {
 		return nil
 	}
-	if _, err := f.agent.cancel(ctx, f.id()); err != nil && !errors.Is(err, a2a.ErrTaskNotFound) {
+	// Said before it is sent: the end may be read before the answer is.
+	f.canceled.Store(true)
+	_, err := ag.cancel(ctx, f.id())
+	if err != nil {
+		f.canceled.Store(false)
+	}
+	if err != nil && !errors.Is(err, a2a.ErrTaskNotFound) {
 		return errors.New("the agent did not take the cancel:\n" + marked(errorWords(err)))
 	}
 	return nil

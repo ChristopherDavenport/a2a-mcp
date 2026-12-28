@@ -87,16 +87,16 @@ func (f *follow) askLocked() {
 	f.asked, f.withdraw = &status, withdraw
 	msg := a2a.NewMessage(a2a.MessageRoleUser)
 	msg.TaskID, msg.ContextID = f.task.ID, f.task.ContextID
-	go f.ask(ctx, &status, msg)
+	go f.ask(ctx, f.agent, &status, msg)
 }
 
 // ask asks the harness about each call of a wait, outside the lock, and
 // sends its answers as one message. ctx is done once the task waits so no
 // longer, and then nothing is sent.
-func (f *follow) ask(ctx context.Context, asked *a2a.TaskStatus, msg *a2a.Message) {
+func (f *follow) ask(ctx context.Context, ag *agent, asked *a2a.TaskStatus, msg *a2a.Message) {
 	for _, call := range asks(*asked) {
-		call.Agent, call.Task, call.Context = f.agent.name, string(msg.TaskID), msg.ContextID
-		d, ok := f.agent.set.opts.Approve(ctx, call)
+		call.Agent, call.Task, call.Context = ag.name, string(msg.TaskID), msg.ContextID
+		d, ok := ag.set.opts.Approve(ctx, call)
 		if !ok || ctx.Err() != nil {
 			msg.Parts = nil
 			break
@@ -120,18 +120,18 @@ func (f *follow) ask(ctx context.Context, asked *a2a.TaskStatus, msg *a2a.Messag
 	}
 	f.mu.Unlock()
 	if current && msg.Parts != nil {
-		f.send(asked, msg)
+		f.send(ag, asked, ag.addressed(f.ctx, msg))
 	}
 }
 
 // send sends the decisions, again while they do not arrive and the task
 // waits for them, and wakes the follow to see what comes of it.
-func (f *follow) send(asked *a2a.TaskStatus, msg *a2a.Message) {
-	opts := f.agent.set.opts
+func (f *follow) send(ag *agent, asked *a2a.TaskStatus, msg *a2a.Message) {
+	opts := ag.set.opts
 	began, pause := time.Now(), firstPoll
 	for f.shows(asked) {
 		sctx, cancel := context.WithTimeout(f.ctx, opts.Wait)
-		res, err := f.agent.client.SendMessage(sctx, sendRequest(msg))
+		res, err := ag.client.SendMessage(sctx, sendRequest(msg))
 		cancel()
 		if err == nil {
 			f.absorb(res)
@@ -146,7 +146,7 @@ func (f *follow) send(asked *a2a.TaskStatus, msg *a2a.Message) {
 		// It may have arrived, or the task have moved on: look before
 		// sending again.
 		rctx, cancel := context.WithTimeout(f.ctx, readTimeout)
-		if t, err := f.agent.get(rctx, msg.TaskID); err == nil {
+		if t, err := ag.get(rctx, msg.TaskID); err == nil {
 			f.absorb(t)
 		}
 		cancel()

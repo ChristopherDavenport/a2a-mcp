@@ -55,8 +55,9 @@ func (a *Agents) addEvents(s *mcp.Server) (map[string]*mcpserver.EventType, erro
 }
 
 // emit tells one thing of the follow's task, thing naming it within the task
-// the same each time it is told. f.mu is held. It never waits on a client.
-func (f *follow) emit(name, thing string, data map[string]any) {
+// the same each time it is told. origin is that of what it says, nil for none.
+// f.mu is held. It never waits on a client.
+func (f *follow) emit(name, thing string, data map[string]any, origin json.RawMessage) {
 	data["agent"], data["task"], data["context"] = f.agent.name, string(f.task.ID), f.task.ContextID
 	raw, err := json.Marshal(data)
 	if err != nil {
@@ -64,5 +65,5 @@ func (f *follow) emit(name, thing string, data map[string]any) {
 	}
 	// An event that does not fit its schema is a fault here, and the task's
 	// result still comes.
-	_ = f.agent.set.events[name].Emit(mcpserver.Event{ID: f.agent.name + "/" + string(f.task.ID) + "/" + thing, Data: raw})
+	_ = f.agent.set.events[name].Emit(mcpserver.Event{ID: f.agent.name + "/" + string(f.task.ID) + "/" + thing, Data: raw, Meta: f.wordsMeta(origin)})
 }
