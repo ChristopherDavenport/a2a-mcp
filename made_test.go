@@ -650,6 +650,42 @@ func TestAnotherInThePlaceOfOneThatIsNotMadeAgain(t *testing.T) {
 	refuses(t, s.create("scout", ""), "an agent named scout exists")
 }
 
+// An agent the harness gives the caller is made and sent to as the caller's own is, and
+// is not said to be one it made: it takes no place, no name twice, and is not closed by
+// the caller.
+func TestAnAgentTheCallerWasGiven(t *testing.T) {
+	t.Parallel()
+	m := newMaker(t)
+	r, s := making(t, m, a2amcp.Options{MaxMade: 1})
+	if err := r.agents.Restore([]a2amcp.Entry{{Spec: a2amcp.Spec{Name: "lent", Description: "of another"}, Given: true}}); err != nil {
+		t.Fatal(err)
+	}
+	want(t, text(s.call("agents", `{}`)), `agent "lent", for "of another": you were given it; not started`)
+	want(t, ended(t, s.to("lent", "echo hi", "")), "  | hi")
+	list := text(s.call("agents", `{}`))
+	want(t, list, "you were given it; idle")
+	if strings.Contains(list, "you made it") {
+		t.Errorf("listed as made: %s", list)
+	}
+	refuses(t, s.create("lent", ""), "an agent named lent exists")
+	m.fails(errors.New("its tools are gone"))
+	if err := r.agents.Restore([]a2amcp.Entry{{Spec: a2amcp.Spec{Name: "broken", Description: "of another"}, Given: true}}); err != nil {
+		t.Fatal(err)
+	}
+	refuses(t, s.to("broken", "echo hi", ""), "could not be made again: its tools are gone")
+	refuses(t, s.create("broken", ""), "the name broken is an agent you were given that could not be made again (its tools are gone); choose another name")
+	m.fails(nil)
+	refuses(t, s.closes("lent", true), "the agent lent was given to you and is not yours to close")
+	s.made("scout")
+	refuses(t, s.create("two", ""), "there are 1 agents made here, the most there may be")
+	if len(m.kept) != 1 {
+		t.Errorf("kept %+v, want scout alone", m.kept)
+	}
+	if err := r.agents.Close(t.Context()); err != nil || !slices.Contains(m.ends(), "lent") {
+		t.Errorf("closing the set: %v, with %q ended", err, m.ends())
+	}
+}
+
 // Many agents of before a restart do not fill the list: those past the first
 // twenty are named, and one that is started is in it in full.
 func TestTheListStaysShort(t *testing.T) {
@@ -665,7 +701,7 @@ func TestTheListStaysShort(t *testing.T) {
 	}
 	want(t, ended(t, s.to("p22", "echo hi", "")), "  | hi")
 	list := text(s.call("agents", `{}`))
-	want(t, list, `agent "p19", for`, `agent "p22", for "of before": you made it; idle`, "2 more you made that are not started; a message to one does that: p20, p21")
+	want(t, list, `agent "p19", for`, `agent "p22", for "of before": you made it; idle`, "2 more of yours are not started; a message to one does that: p20, p21")
 	if strings.Contains(list, `agent "p20"`) {
 		t.Errorf("listed in full: %s", list)
 	}

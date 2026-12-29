@@ -132,7 +132,7 @@ func (a *Agents) list(context.Context, agenttool.NoArgs) (agenttool.Result, erro
 		}
 	}
 	if len(idle) > maxUnstarted {
-		p.note(fmt.Sprintf("%d more you made that are not started; a message to one does that: %s", len(idle)-maxUnstarted, strings.Join(idle[maxUnstarted:], ", ")))
+		p.note(fmt.Sprintf("%d more of yours are not started; a message to one does that: %s", len(idle)-maxUnstarted, strings.Join(idle[maxUnstarted:], ", ")))
 	}
 	return p.result(false), nil
 }

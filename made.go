@@ -98,6 +98,10 @@ type Entry struct {
 	Generation int `json:"generation,omitempty"`
 	// Closed says that the agent was closed: nothing of Spec but the name is set.
 	Closed bool `json:"closed,omitempty"`
+	// Given says that the caller did not make the agent: the harness gives it one
+	// ([Agents.Restore]). It is made and sent to as any, does not count against
+	// [Options.MaxMade], and is not the caller's to close: it ends with the set.
+	Given bool `json:"given,omitempty"`
 	// Contexts are the caller's with it, for [Agents.Restore], and for the [Maker]
 	// where the caller had the agent, or another it stands in for. [Options.Keep] is
 	// given none.
@@ -316,6 +320,9 @@ func (a *Agents) reserve(s Spec) (*made, error) {
 		switch {
 		case had.closing:
 			return nil, fmt.Errorf("the agent %s is being closed; make one of that name once it is", s.Name)
+		case had.why != "" && had.making == nil && had.entry.Given:
+			// Nobody can take its place, and it is not the caller's to close.
+			return nil, fmt.Errorf("the name %s is an agent you were given that could not be made again (%s); choose another name", s.Name, had.why)
 		case had.why != "" && had.making == nil:
 			m := &made{entry: Entry{Spec: s, Generation: had.entry.Generation}, before: had.before, making: make(chan struct{}), contexts: slices.Clone(had.contexts), tasks: maps.Clone(had.tasks), instead: had}
 			a.made[s.Name] = m
@@ -326,7 +333,13 @@ func (a *Agents) reserve(s Spec) (*made, error) {
 	if a.agents[s.Name] != nil {
 		return nil, fmt.Errorf("the name %s is an agent that was configured; send to it with %s, or choose another name", s.Name, toolSend)
 	}
-	if n := len(a.made); n >= a.opts.MaxMade {
+	n := 0
+	for _, m := range a.made {
+		if !m.entry.Given {
+			n++
+		}
+	}
+	if n >= a.opts.MaxMade {
 		return nil, fmt.Errorf("there are %d agents made here, the most there may be; send to one of them, or close one with %s", n, toolClose)
 	}
 	m := &made{entry: Entry{Spec: s, Generation: a.closed[s.Name]}, making: make(chan struct{}), tasks: map[a2a.TaskID]string{}}
@@ -359,6 +372,8 @@ func (a *Agents) close(ctx context.Context, name string, drop bool) (string, err
 		err = fmt.Errorf("the agent %s was configured: only one you made can be closed", name)
 	case m == nil:
 		err = fmt.Errorf("there is no agent %q; %s lists them", name, toolAgents)
+	case m.entry.Given:
+		err = fmt.Errorf("the agent %s was given to you and is not yours to close: it ends when you do", name)
 	case m.closing:
 		err = fmt.Errorf("the agent %s is being closed already", name)
 	}
@@ -654,7 +669,11 @@ func (m *made) state(busy bool) string {
 			working = append(working, m.tasks[task])
 		}
 	}
-	return "you made it; " + at + "; " + goOn(m.contexts, working)
+	whose := "you made it; "
+	if m.entry.Given {
+		whose = "you were given it; "
+	}
+	return whose + at + "; " + goOn(m.contexts, working)
 }
 
 // goOn says which contexts there are to go on with, the last begun first, and
