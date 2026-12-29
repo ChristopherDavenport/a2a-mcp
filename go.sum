@@ -4,8 +4,8 @@ github.com/ChristopherDavenport/agenttool/mcpclient v0.0.51 h1:v5BF55wUfYgRZLGfv
 github.com/ChristopherDavenport/agenttool/mcpclient v0.0.51/go.mod h1:TbhJHWAUX6dn4GzB1c3FyjHRFKAHXH6XHFJEkjmSASA=
 github.com/ChristopherDavenport/agenttool/mcpserver v0.0.51 h1:sNXSqvT8fa1F8XxZzpCAyyzCsCDjuKA+pr5+Vm2/T3U=
 github.com/ChristopherDavenport/agenttool/mcpserver v0.0.51/go.mod h1:5CEKQ5ajTW2/wxmwWIb+K5Yzh0URXighEHRy34Olmng=
-github.com/ChristopherDavenport/openresponses v0.0.26 h1:x+hJTMoxVXCt10dJrNqzyufUsoTZcvGfks3sROhNlr4=
-github.com/ChristopherDavenport/openresponses v0.0.26/go.mod h1:oZT6GCySXw3+vL5LzrJrRI5qagBumqvwDZdp6Kr++a8=
+github.com/ChristopherDavenport/openresponses v0.0.27 h1:FkZprJqp745qupMn5puj3LB71amkOB6IpBwCSA+3eXM=
+github.com/ChristopherDavenport/openresponses v0.0.27/go.mod h1:oZT6GCySXw3+vL5LzrJrRI5qagBumqvwDZdp6Kr++a8=
 github.com/a2aproject/a2a-go v0.3.15 h1:h5YpCiPq3jxQ5rIns7oDjPag3ivP8u817AzdA4F+NiI=
 github.com/a2aproject/a2a-go v0.3.15/go.mod h1:I7Cm+a1oL+UT6zMoP+roaRE5vdfUa1iQGVN8aSOuZ0I=
 github.com/a2aproject/a2a-go/v2 v2.9.0 h1:BmpIVxF1UrB6mmWj1Mg3nFujvLDPWhs8rGEf9QqGbUk=
