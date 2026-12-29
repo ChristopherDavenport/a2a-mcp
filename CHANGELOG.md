@@ -15,6 +15,7 @@ versions may break the API.
 - Added: every event names the MCP task it belongs to, in `_meta` under `io.modelcontextprotocol/related-task`.
 - Changed: `Options.PollInterval` also sets how often the events are polled, which was every second. Unset it still is.
 - Added: the package `command`: `Load` makes the set of the command's config file for a Go harness, with the harness's own `Options`, so that it can approve for the agents of its `kinds`.
+- Fixed: a task looked for again whose agent came back between a read that failed and the subscribe stayed "not read yet" for as long as the agent's stream was silent. It is read first.
 
 ## v0.0.5 - 2026-12-29
 

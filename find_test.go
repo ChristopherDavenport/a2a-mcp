@@ -1,11 +1,15 @@
 package a2amcp_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -183,6 +187,35 @@ func TestAnAgentThatIsAwayAtTheFind(t *testing.T) {
 			want(t, outcome(t, found), task, "completed", "  | done back")
 		})
 	}
+}
+
+// An agent that is back between a read that failed and the subscribe is read
+// again: its stream alone may say nothing.
+func TestAnAgentBackBetweenTheReadAndTheSubscribe(t *testing.T) {
+	r := newRig(t, a2amcp.Options{}, serveOptions{})
+	r.agent.bare = true
+	id, task := r.begun("slow back")
+	s := r.restart(a2amcp.Options{}).connect()
+	r.agent.fail()
+	found := s.found(id)
+	var back atomic.Bool
+	var handler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		body, err := io.ReadAll(req.Body)
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		away := !back.Load()
+		if err != nil || strings.Contains(string(body), `"GetTask"`) {
+			back.Store(true)
+		}
+		if away {
+			http.Error(w, "broken", http.StatusBadGateway)
+			return
+		}
+		(*r.agent.working).ServeHTTP(w, req)
+	})
+	r.agent.handler.Store(&handler)
+	eventually(t, "it is read", func() bool { return state(t, found).Message == "working" })
+	r.agent.release("back")
+	want(t, outcome(t, found), task, "completed", "  | done back")
 }
 
 // A stream lost is taken up from a read: what changed while the agent could

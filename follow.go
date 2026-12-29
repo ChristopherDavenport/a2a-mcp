@@ -281,7 +281,9 @@ func (f *follow) follow(ctx context.Context, ag *agent) {
 			f.lose(fmt.Sprintf(lostContact, ag.set.opts.LostAfter))
 			return
 		}
-		if ag.streams() && !f.resting() {
+		// Only after a read: of an agent back since, a stream without a snapshot
+		// would be followed with nothing known of the task.
+		if err == nil && ag.streams() && !f.resting() {
 			for ev, err := range ag.client.SubscribeToTask(ctx, &a2a.SubscribeToTaskRequest{ID: id}) {
 				if err != nil {
 					break
