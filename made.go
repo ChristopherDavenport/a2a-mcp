@@ -135,6 +135,9 @@ type made struct {
 	agent *agent
 	m     *Made
 	why   string
+	// instead is the one of the name that could not be made again, which this one, still
+	// being made, takes the place of with its contexts.
+	instead *made
 	// fell says that it ended by itself ([Made.Gone]).
 	fell bool
 	// closing says it is being closed, and gone is closed once it is, or is not
@@ -236,10 +239,12 @@ func (a *Agents) make(ctx context.Context, m *made, again bool) (*Made, error) {
 	}
 	switch {
 	case err == nil:
-		m.agent, m.m, m.why = ag, got, ""
+		m.agent, m.m, m.why, m.instead = ag, got, "", nil
 		a.agents[name] = ag
 	case again:
 		m.why = err.Error()
+	case m.instead != nil:
+		a.made[name] = m.instead
 	default:
 		// With the end of its making: a call that waited for it finds no agent.
 		delete(a.made, name)
@@ -306,8 +311,10 @@ func (a *Agents) reserve(s Spec) (*made, error) {
 		switch {
 		case had.closing:
 			return nil, fmt.Errorf("the agent %s is being closed; make one of that name once it is", s.Name)
-		case had.why != "":
-			return nil, fmt.Errorf("the agent %s could not be made again (%s); close it with %s first, or choose another name", s.Name, had.why, toolClose)
+		case had.why != "" && had.making == nil:
+			m := &made{entry: Entry{Spec: s, Generation: had.entry.Generation}, before: had.before, making: make(chan struct{}), contexts: had.contexts, tasks: had.tasks, instead: had}
+			a.made[s.Name] = m
+			return m, nil
 		}
 		return nil, fmt.Errorf("an agent named %s exists; send to it with %s, or choose another name", s.Name, toolSend)
 	}
@@ -395,7 +402,7 @@ func (a *Agents) close(ctx context.Context, name string, drop bool) (string, err
 	a.mu.Unlock()
 	said := "Closed the agent " + name + "."
 	if working {
-		said += " Its work was cancelled, and what it had not said yet is dropped."
+		said += " Its work was cancelled: no answer comes from it."
 	}
 	if note != "" {
 		said += "\n" + note
@@ -603,6 +610,16 @@ func (ag *agent) unbegun(contextID string) {
 		}
 	}
 	m.contexts = slices.DeleteFunc(m.contexts, func(id string) bool { return id == contextID })
+}
+
+// maxUnstarted is how many of the made agents that are not started the list gives
+// in full; it names the others.
+const maxUnstarted = 20
+
+// unstarted says m is of before a restart and nothing was sent to it since. The
+// caller holds a.mu.
+func (m *made) unstarted() bool {
+	return m.agent == nil && m.making == nil && !m.closing && m.why == ""
 }
 
 // maxContexts is how many contexts the list gives of a made agent.

@@ -10,6 +10,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ChristopherDavenport/agenttool"
@@ -113,8 +114,14 @@ func (a *Agents) list(context.Context, agenttool.NoArgs) (agenttool.Result, erro
 		return agenttool.Text("There are no agents."), nil
 	}
 	var p page
+	var idle []string
 	for _, name := range slices.Compact(names) {
 		m, ag := a.made[name], a.agents[name]
+		if m != nil && m.unstarted() {
+			if idle = append(idle, name); len(idle) > maxUnstarted {
+				continue
+			}
+		}
 		if m == nil {
 			p.note("agent " + strconv.Quote(name))
 		} else {
@@ -123,6 +130,9 @@ func (a *Agents) list(context.Context, agenttool.NoArgs) (agenttool.Result, erro
 		if ag != nil {
 			p.quote(cardText(ag.card))
 		}
+	}
+	if len(idle) > maxUnstarted {
+		p.note(fmt.Sprintf("%d more you made that are not started; a message to one does that: %s", len(idle)-maxUnstarted, strings.Join(idle[maxUnstarted:], ", ")))
 	}
 	return p.result(false), nil
 }

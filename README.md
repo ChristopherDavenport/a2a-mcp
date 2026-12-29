@@ -255,6 +255,7 @@ agent is the harness's to decide, before it passes the call on.
   `Restore` gives them back after a restart, each made again at its first message.
   Its contexts can be gone on with. Its tasks of before cannot be read, cancelled or
   followed here, and a call that names one is told so.
+  One that cannot be made again is replaced by an `agent_create` of its name, which goes on with its contexts.
 - A `Limit` may be given to several sets, and bounds them together. A task that
   waits for its caller is not counted.
 - `Agents.Close` ends every made agent, for a caller that is done. Call it before

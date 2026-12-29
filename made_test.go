@@ -597,6 +597,73 @@ func TestAnAgentBeingClosedTakesNothing(t *testing.T) {
 	want(t, text(receive(t, "the close", closed)), "Closed the agent scout.")
 }
 
+// A message that is taken and a close that finds the agent idle are never both:
+// whichever comes second is refused.
+func TestASendAndACloseAtOnce(t *testing.T) {
+	t.Parallel()
+	m := newMaker(t)
+	_, s := making(t, m, a2amcp.Options{})
+	for i := range 60 {
+		name := fmt.Sprintf("a%d", i)
+		s.made(name)
+		sent := make(chan agenttool.Result, 1)
+		go func() { sent <- s.to(name, "slow x", "") }()
+		if i%3 == 0 {
+			time.Sleep(time.Duration(rand.IntN(1000)) * time.Microsecond)
+		}
+		closed := s.closes(name, false)
+		if res := receive(t, "the send", sent); res.IsError == closed.IsError {
+			t.Fatalf("round %d: %s\nand %s", i, text(res), text(closed))
+		}
+	}
+}
+
+// One that cannot be made again is made anew by its name, and its caller goes on
+// with its contexts. While that fails too, what there was stays.
+func TestAnotherInThePlaceOfOneThatIsNotMadeAgain(t *testing.T) {
+	t.Parallel()
+	m := newMaker(t)
+	r, s := making(t, m, a2amcp.Options{MaxMade: 1})
+	if err := r.agents.Restore([]a2amcp.Entry{{Spec: a2amcp.Spec{Name: "scout", Description: "of before"}, Generation: 2, Contexts: []string{"one"}}}); err != nil {
+		t.Fatal(err)
+	}
+	refuses(t, s.create("scout", ""), "an agent named scout exists")
+	m.fails(errors.New("its tools are gone"))
+	refuses(t, s.to("scout", "echo hi", ""), "could not be made again: its tools are gone")
+	refuses(t, s.create("scout", ""), "was not made: its tools are gone")
+	want(t, text(s.call("agents", `{}`)), `for "of before"`, "it could not be made again", `contexts "one"`)
+	m.fails(nil)
+	s.made("scout")
+	list := text(s.call("agents", `{}`))
+	want(t, list, `for "looks things up": you made it; idle; contexts "one"`)
+	want(t, ended(t, s.to("scout", "echo hi", `"context":"one"`)), "  | hi")
+	if last := m.kept[len(m.kept)-1]; last.Generation != 2 || last.Closed || last.Spec.Description != "looks things up" {
+		t.Errorf("kept %+v", last)
+	}
+	refuses(t, s.create("scout", ""), "an agent named scout exists")
+}
+
+// Many agents of before a restart do not fill the list: those past the first
+// twenty are named, and one that is started is in it in full.
+func TestTheListStaysShort(t *testing.T) {
+	t.Parallel()
+	m := newMaker(t)
+	r, s := making(t, m, a2amcp.Options{})
+	var of []a2amcp.Entry
+	for i := range 23 {
+		of = append(of, a2amcp.Entry{Spec: a2amcp.Spec{Name: fmt.Sprintf("p%02d", i), Description: "of before"}})
+	}
+	if err := r.agents.Restore(of); err != nil {
+		t.Fatal(err)
+	}
+	want(t, ended(t, s.to("p22", "echo hi", "")), "  | hi")
+	list := text(s.call("agents", `{}`))
+	want(t, list, `agent "p19", for`, `agent "p22", for "of before": you made it; idle`, "2 more you made that are not started; a message to one does that: p20, p21")
+	if strings.Contains(list, `agent "p20"`) {
+		t.Errorf("listed in full: %s", list)
+	}
+}
+
 // An agent of before a restart is made when a message is sent to it, and not
 // before, with the contexts that are the caller's with it.
 func TestAgentsOfBeforeARestart(t *testing.T) {
@@ -635,7 +702,6 @@ func TestAgentsOfBeforeARestart(t *testing.T) {
 	m.fails(errors.New("its tools are gone"))
 	refuses(t, s.to("lost", "echo hi", ""), "the agent lost could not be made again: its tools are gone")
 	want(t, text(s.call("agents", `{}`)), "it could not be made again (its tools are gone); a message to it tries once more")
-	refuses(t, s.create("lost", ""), "could not be made again (its tools are gone); close it with agent_close first")
 	m.fails(nil)
 	want(t, ended(t, s.to("lost", "echo hi", "")), "  | hi")
 	// One that is closed without having been made is noted as closed all the same.
