@@ -5,6 +5,11 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Dependencies: agenttool, agenttool/mcpclient and agenttool/mcpserver
+  v0.0.52, up from v0.0.51; openresponses v0.0.28, up from v0.0.26.
+
 ## v0.0.4 - 2026-12-28
 
 - Added: an MCP task says what it is about, for a client that lists tasks with agenttool's `mcpclient` (`AboutOf`), under `io.github.christopherdavenport.agenttool/about` in `_meta` for any: the agent's name and the first line of what was sent. A task found again after a restart does not say it.
