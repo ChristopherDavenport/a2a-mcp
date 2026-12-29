@@ -1,6 +1,7 @@
 package a2amcp_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -256,7 +257,7 @@ func TestAClientIsAskedToReadAsOftenAsTheOptionSays(t *testing.T) {
 			if _, err := server.Connect(context.Background(), st, nil); err != nil {
 				t.Fatal(err)
 			}
-			remote, err := mcpclient.Connect(context.Background(), &mcp.LoggingTransport{Transport: ct, Writer: &w}, mcpclient.WithTasks())
+			remote, err := mcpclient.Connect(context.Background(), &mcp.LoggingTransport{Transport: ct, Writer: &w}, mcpclient.WithTasks(), mcpclient.WithEvents())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -265,8 +266,15 @@ func TestAClientIsAskedToReadAsOftenAsTheOptionSays(t *testing.T) {
 			res := s.send("slow on", "")
 			r.agent.release("on")
 			want(t, ended(t, res), "completed")
+			events := cmp.Or(given, time.Second)
+			if _, err := s.remote.PollEvents(context.Background(), mcpclient.PollParams{Name: a2amcp.MessageEvent}); err != nil {
+				t.Fatal(err)
+			}
 			w.mu.Lock()
 			defer w.mu.Unlock()
+			if says := fmt.Sprintf(`"nextPollMs":%d`, events.Milliseconds()); !strings.Contains(w.log.String(), says) {
+				t.Errorf("%s is not said", says)
+			}
 			says := fmt.Sprintf(`"pollIntervalMs":%d`, asked.Milliseconds())
 			if n := strings.Count(w.log.String(), says); n == 0 || n != strings.Count(w.log.String(), `"pollIntervalMs"`) {
 				t.Errorf("%s is said %d times in:\n%s", says, n, w.log.String())

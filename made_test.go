@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -204,6 +205,17 @@ func TestWhatAgentCreateTakes(t *testing.T) {
 				t.Errorf("tools %s", got)
 			}
 		})
+	}
+}
+
+func TestAnArgumentOfTheHarnesssIsNotOneOfTheTools(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"name", "description", "instructions", "workdir", "kind"} {
+		m := newMaker(t)
+		m.args = a2amcp.Arguments{Extra: map[string]json.RawMessage{name: json.RawMessage(`{"type":"string"}`)}}
+		if _, err := a2amcp.New(a2amcp.Options{Maker: m}).Server(); err == nil || !strings.Contains(err.Error(), strconv.Quote(name)+" of Arguments.Extra") {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 

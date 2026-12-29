@@ -253,6 +253,24 @@ func TestTheTokenIsNowhere(t *testing.T) {
 	}
 }
 
+// A call that comes as the server is told to stop starts nothing.
+func TestNoProgramStartsOnceTheServerEnds(t *testing.T) {
+	serving, stop := context.WithCancel(context.Background())
+	state := t.TempDir()
+	p, err := newPrograms(serving, config{Kinds: map[string]kind{"teller": testKind("serve", t.TempDir())}, StateDir: state})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	made, err := p.Make(context.Background(), a2amcp.Entry{Spec: a2amcp.Spec{Name: "one", Kind: "teller"}}, false)
+	if made != nil || err == nil || !strings.Contains(err.Error(), "this server is ending") {
+		t.Errorf("made %v, %v", made, err)
+	}
+	if kept, err := os.ReadDir(state); err != nil || len(kept) != 0 {
+		t.Errorf("begun: %v, %v", kept, err)
+	}
+}
+
 func TestAProgramThatDoesNotServe(t *testing.T) {
 	for mode, says := range map[string][]string{
 		"early": {"the agent one was not made: its program ended before it served its card (exit status 3)", "the last it wrote:", "  | no such model, with [token]"},

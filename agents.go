@@ -121,7 +121,8 @@ type Options struct {
 	LostAfter time.Duration
 	// PollInterval is how often the server asks a client to read an open MCP
 	// task, whose end a client that does so sees up to that much later; zero
-	// is [mcpserver.DefaultTaskPollInterval]. A client may read less often.
+	// is [mcpserver.DefaultTaskPollInterval]. A client may read less often. It is
+	// as often that a client is asked to poll the events; zero is once a second.
 	PollInterval time.Duration
 	// Approve decides a call an agent's task waits to be allowed, one call at
 	// a time. It is the harness's: no model is asked and nothing of the call
@@ -317,6 +318,11 @@ func (a *Agents) Server() (*mcp.Server, error) {
 	defer a.mu.Unlock()
 	if a.server != nil {
 		return a.server, nil
+	}
+	for _, name := range []string{argName, argDescription, argInstructions, argWorkdir, argKind} {
+		if _, ok := a.args.Extra[name]; ok {
+			return nil, fmt.Errorf("a2amcp: %q of Arguments.Extra is an argument of %s's own", name, toolCreate)
+		}
 	}
 	says := instructions
 	if a.opts.Maker != nil {

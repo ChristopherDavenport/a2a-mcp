@@ -6,6 +6,7 @@ package a2amcp
 // approval are the MCP task's.
 
 import (
+	"cmp"
 	"encoding/json"
 	"time"
 
@@ -32,7 +33,7 @@ const (
 const eventSchema = `{"type":"object","properties":{"agent":{"type":"string"},"task":{"type":"string"},"context":{"type":"string"},"artifact":{"type":"string"},"text":{"type":"string"}},"required":["agent","task","text"]}`
 
 func (a *Agents) addEvents(s *mcp.Server) (map[string]*mcpserver.EventType, error) {
-	events, err := mcpserver.AddEvents(s, mcpserver.EventsOptions{DefaultNextPoll: time.Second})
+	events, err := mcpserver.AddEvents(s, mcpserver.EventsOptions{DefaultNextPoll: cmp.Or(a.opts.PollInterval, time.Second)})
 	if err != nil {
 		return nil, err
 	}

@@ -111,7 +111,8 @@ type Arguments struct {
 	// alone is every agent's.
 	Kinds map[string]string
 	// Extra are arguments of the harness's own, each the JSON schema of its value.
-	// What a call gives them comes in [Spec.Extra], not checked.
+	// What a call gives them comes in [Spec.Extra], not checked. One of a name that
+	// is agent_create's own, asked for here or not, is an error of [Agents.Server].
 	Extra map[string]json.RawMessage
 	// Describe replaces what the tool says of an argument, by its name.
 	Describe map[string]string

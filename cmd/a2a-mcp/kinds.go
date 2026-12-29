@@ -209,6 +209,9 @@ func (p *programs) Arguments() a2amcp.Arguments {
 // Make implements a2amcp.Maker: it starts the program and waits until its card can
 // be read.
 func (p *programs) Make(ctx context.Context, e a2amcp.Entry, _ bool) (*a2amcp.Made, error) {
+	if p.serving.Err() != nil {
+		return nil, errors.New("this server is ending, and starts no program")
+	}
 	k := p.kinds[e.Spec.Kind]
 	workdir, err := k.workdir(e.Spec.Workdir)
 	if err != nil {
