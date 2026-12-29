@@ -184,7 +184,7 @@ func TestTheCommandLine(t *testing.T) {
 		{args: []string{"serve", "--config", agents, "x"}, status: 2, errOrOut: "Usage:"},
 		{args: []string{"serve", "--nope"}, status: 2, errOrOut: "-nope"},
 		{args: []string{"serve", "-h"}, errOrOut: "-config"},
-		{args: []string{"serve", "--config", agents}, status: 1, errOrOut: "a2a-mcp: " + agents + ": no agents"},
+		{args: []string{"serve", "--config", agents}, status: 1, errOrOut: "a2a-mcp: " + agents + ": no agents and no kinds"},
 		{args: []string{"serve", "--config", agents + ".none"}, status: 1, errOrOut: "no such file"},
 	} {
 		var out, errw strings.Builder

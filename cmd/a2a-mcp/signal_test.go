@@ -15,8 +15,12 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// TestMain runs the command itself when a test starts this binary as it.
+// TestMain runs the command itself, or an agent of a kind, when a test starts this
+// binary as it.
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "agent" {
+		program(os.Args[2:])
+	}
 	if os.Getenv("A2A_MCP_TEST_COMMAND") != "" {
 		main()
 	}
