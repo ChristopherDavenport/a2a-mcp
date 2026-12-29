@@ -7,7 +7,8 @@ versions may break the API.
 
 ## Unreleased
 
-- Dependencies: openresponses v0.0.27, up from v0.0.26.
+- Dependencies: agenttool, agenttool/mcpclient and agenttool/mcpserver
+  v0.0.52, up from v0.0.51; openresponses v0.0.28, up from v0.0.26.
 
 ## v0.0.4 - 2026-12-28
 
