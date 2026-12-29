@@ -1,7 +1,8 @@
 # a2a-mcp
 
 An ordinary MCP server for A2A agents: the package `a2amcp`, the package
-`connect`, which reaches an agent at a URL, and the command `cmd/a2a-mcp`.
+`connect`, which reaches an agent at a URL, the package `command`, which makes a
+set from the command's config, and the command `cmd/a2a-mcp`.
 The design is `docs/design.md`; read it before changing the shape.
 
 ## What holds
@@ -64,9 +65,10 @@ The design is `docs/design.md`; read it before changing the shape.
 - `connect`: `Dial`, an agent's client and card from its URL. Requests stay at
   the URL's origin, and a token goes over https or loopback alone. It imports
   no other package of the module.
-- `cmd/a2a-mcp`: the command, `serve`, `version` and `help`, over `a2amcp`
-  and `connect`; `kinds.go`, the config's kinds as a `Maker` that starts a
-  program for each agent, and `process_*.go`, how one is ended by system.
+- `command`: `Load`, the set of a config file, over `a2amcp` and `connect`;
+  `kinds.go`, the config's kinds as a `Maker` that starts a program for each
+  agent, and `process_*.go`, how one is ended by system.
+- `cmd/a2a-mcp`: the command, `serve`, `version` and `help`, over `command`.
 - `docs/design.md`: why it has this shape.
 
 ## Conventions

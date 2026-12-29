@@ -58,8 +58,8 @@ events. Give each caller a server of its own.
 
 With `agent_create` a client's model makes an agent for some work, sends to it as
 to any other, and ends it with `agent_close`. The command has the two tools when
-its config has `kinds`, and a Go harness when it gives a `Maker`; otherwise
-neither is there.
+its config has `kinds`, and a Go harness when it loads such a config or gives a
+`Maker`; otherwise neither is there.
 
 - A made agent runs nothing until it is sent something, and sees only what it is
   sent. `agents` lists it with what it is for, whether it works, and its contexts.
@@ -232,9 +232,26 @@ if err := server.Run(ctx, &mcp.StdioTransport{}); err != nil {
 
 `Add` and `Forget` work while the server runs, and the tools do not change.
 
+### From the command's config
+
+Package `command` makes the same set from the same file, so that a harness adds what
+no file holds: who approves, what is kept, a limit shared with other sets.
+
+```go
+agents, err := command.Load(ctx, "agents.json", a2amcp.Options{Approve: approve}) // approve is yours
+if err != nil {
+	log.Fatal(err)
+}
+defer agents.Close(context.Background()) // ends the programs
+```
+
+Once `ctx` ends no program is started; those that run end with `Close`. The file's
+`max_agents` goes before `Options.MaxMade`, its `max_working` is one more of
+`Options.Limits`, and a file with `kinds` is refused beside a `Maker`.
+
 ### Making agents
 
-A harness that can start agents gives a `Maker`, and its model gets `agent_create`
+A harness that can start agents of its own way gives a `Maker`, and its model gets `agent_create`
 and `agent_close`:
 
 ```go
@@ -267,7 +284,8 @@ No model can answer an approval or a sign-in, and nothing of one goes through
 MCP. To a model, and to any MCP client, the task only waits or works: what is
 wanted is in no result, and `agent_send` refuses a message to a task that waits.
 
-A Go harness that embeds the package can decide approvals:
+A Go harness that embeds the package can decide approvals, for the agents of the
+command's config too (package `command`):
 
 ```go
 agents := a2amcp.New(a2amcp.Options{

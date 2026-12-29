@@ -37,7 +37,9 @@ here: names, what a name means once it was closed, which contexts and tasks are 
 caller's, a message to an agent that is still being made, how many may work, and a
 close that does not lose work unasked. So `Maker` is one function that starts an
 agent and a description of its arguments, and `Made` says how it ends. The command's
-`kinds` are a `Maker` like any other, and have nothing a harness could not.
+`kinds` are a `Maker` like any other, and have nothing a harness could not: package
+`command` reads the config, and the command is one caller of it. So a harness that
+wants to approve for such agents loads the file itself, and MCP carries no approval.
 
 There is one server either way. The two tools are there from the start or not at
 all, and an agent made later changes no tool, as one added does not.

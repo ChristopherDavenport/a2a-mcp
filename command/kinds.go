@@ -1,4 +1,4 @@
-package main
+package command
 
 // The kinds of agent a client may make: each a command of the config's that serves
 // one agent over A2A on this machine. A program is started for each agent, with a

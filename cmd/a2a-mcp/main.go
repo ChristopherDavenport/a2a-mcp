@@ -27,51 +27,21 @@
 package main
 
 import (
-	"bytes"
-	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"os/signal"
 	"runtime/debug"
-	"slices"
 	"syscall"
 	"time"
 
 	a2amcp "github.com/ChristopherDavenport/a2a-mcp"
-	"github.com/ChristopherDavenport/a2a-mcp/connect"
+	"github.com/ChristopherDavenport/a2a-mcp/command"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
-
-type config struct {
-	Agents map[string]entry `json:"agents,omitempty"`
-	// Kinds are the kinds of agent the client may make (kinds.go).
-	Kinds map[string]kind `json:"kinds,omitempty"`
-	// MaxAgents is how many of them there may be at once, and MaxWorking how many
-	// messages to agents, these and the configured, may be worked on at once.
-	MaxAgents  int `json:"max_agents,omitempty"`
-	MaxWorking int `json:"max_working,omitempty"`
-	// StateDir holds a directory for each agent made, which stays after it. With
-	// none nothing is kept.
-	StateDir string `json:"state_dir,omitempty"`
-}
-
-// The defaults of MaxAgents and MaxWorking.
-const (
-	defaultAgents  = 8
-	defaultWorking = 8
-)
-
-type entry struct {
-	URL string `json:"url"`
-	// TokenEnv names the environment variable holding the bearer token.
-	TokenEnv string `json:"token_env,omitempty"`
-}
 
 const usage = `Usage: a2a-mcp <command>
 
@@ -148,7 +118,7 @@ func serve(args []string, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), stopSignals()...)
 	defer stop()
-	agents, err := load(ctx, *path)
+	agents, err := command.Load(ctx, *path, a2amcp.Options{Version: version()})
 	var server *mcp.Server
 	if err == nil {
 		server, err = agents.Server()
@@ -167,58 +137,4 @@ func serve(args []string, stderr io.Writer) int {
 		return 1
 	}
 	return 0
-}
-
-// load makes the set of the agents the file at path names, which starts no program
-// once ctx has ended.
-func load(ctx context.Context, path string) (*a2amcp.Agents, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var cfg config
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&cfg); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	switch {
-	case len(cfg.Agents) == 0 && len(cfg.Kinds) == 0:
-		return nil, fmt.Errorf("%s: no agents and no kinds", path)
-	case cfg.MaxAgents < 0 || cfg.MaxWorking < 0:
-		return nil, fmt.Errorf("%s: max_agents and max_working are not less than 0", path)
-	}
-	opts := a2amcp.Options{Version: version(), MaxMade: cmp.Or(cfg.MaxAgents, defaultAgents)}
-	if len(cfg.Kinds) > 0 {
-		makes, err := newPrograms(ctx, cfg)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
-		}
-		opts.Maker = makes
-	}
-	if cfg.MaxWorking > 0 || opts.Maker != nil {
-		opts.Limits = []*a2amcp.Limit{a2amcp.NewLimit(cmp.Or(cfg.MaxWorking, defaultWorking), "max_working")}
-	}
-	agents := a2amcp.New(opts)
-	for _, name := range slices.Sorted(maps.Keys(cfg.Agents)) {
-		if err := add(ctx, agents, name, cfg.Agents[name]); err != nil {
-			return nil, fmt.Errorf("agent %q: %w", name, err)
-		}
-	}
-	return agents, nil
-}
-
-// add reaches the agent of one entry and adds it under name.
-func add(ctx context.Context, agents *a2amcp.Agents, name string, e entry) error {
-	var token string
-	if e.TokenEnv != "" {
-		if token = os.Getenv(e.TokenEnv); token == "" {
-			return fmt.Errorf("the environment variable %s is empty", e.TokenEnv)
-		}
-	}
-	client, card, err := connect.Dial(ctx, e.URL, connect.Options{Token: token})
-	if err != nil {
-		return err
-	}
-	return agents.Add(name, client, card)
 }

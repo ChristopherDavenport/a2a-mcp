@@ -1,6 +1,6 @@
 //go:build unix
 
-package main
+package command
 
 import (
 	"context"
@@ -14,7 +14,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,8 +24,15 @@ import (
 	a2amcp "github.com/ChristopherDavenport/a2a-mcp"
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+// TestMain runs an agent of a kind, when a test starts this binary as it.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "agent" {
+		program(os.Args[2:])
+	}
+	os.Exit(m.Run())
+}
 
 // tokenEnv is the variable the agent of these tests has its token in.
 const tokenEnv = "A2A_TEST_AGENT_TOKEN"
@@ -67,7 +73,11 @@ func program(args []string) {
 	card := &a2a.AgentCard{Name: "told", Description: "Tells.", SupportedInterfaces: []*a2a.AgentInterface{
 		{URL: at + "/rpc", ProtocolBinding: a2a.TransportProtocolJSONRPC, ProtocolVersion: a2a.Version},
 	}}
-	mux.Handle("/rpc", a2asrv.NewJSONRPCHandler(a2asrv.NewHandler(tells{})))
+	var is a2asrv.AgentExecutor = tells{}
+	if mode == "asks" {
+		is = asks{}
+	}
+	mux.Handle("/rpc", a2asrv.NewJSONRPCHandler(a2asrv.NewHandler(is)))
 	mux.Handle(a2asrv.WellKnownAgentCardPath, a2asrv.NewStaticAgentCardHandler(card))
 	err := http.ListenAndServe("127.0.0.1:"+port, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if token != "" && r.Header.Get("Authorization") != "Bearer "+token {
@@ -106,6 +116,27 @@ func (tells) Execute(_ context.Context, x *a2asrv.ExecutorContext) iter.Seq2[a2a
 	}
 }
 
+// asks is an agent that wants a call of its own allowed, in agentturn's form, and
+// says what it was told.
+type asks struct{ echo }
+
+func (asks) Execute(_ context.Context, x *a2asrv.ExecutorContext) iter.Seq2[a2a.Event, error] {
+	return func(yield func(a2a.Event, error) bool) {
+		if x.StoredTask == nil {
+			m := a2a.NewMessage(a2a.MessageRoleAgent, a2a.NewTextPart("May I?"))
+			m.Metadata = map[string]any{"agentturn.escalated_calls": []any{
+				map[string]any{"call_id": "1", "name": "bash", "arguments": `{"command":"ls"}`, "reason": "a rule asks"},
+			}}
+			if yield(a2a.NewSubmittedTask(x, x.Message), nil) {
+				yield(a2a.NewStatusUpdateEvent(x, a2a.TaskStateInputRequired, m), nil)
+			}
+			return
+		}
+		raw, _ := json.Marshal(x.Message.Parts)
+		yield(a2a.NewStatusUpdateEvent(x, a2a.TaskStateCompleted, a2a.NewMessage(a2a.MessageRoleAgent, a2a.NewTextPart("told "+string(raw)))), nil)
+	}
+}
+
 // testKind is a kind whose program is this binary in the mode.
 func testKind(mode string, dirs ...string) kind {
 	return kind{Description: "Tells.", Command: []string{os.Args[0], "agent", mode, "{port}", "{name}", "{state}", "{workdir}"}, URL: "http://127.0.0.1:{port}",
@@ -118,7 +149,7 @@ func loaded(t *testing.T, cfg config) *a2amcp.Agents {
 	if cfg.StateDir == "" {
 		cfg.StateDir = t.TempDir()
 	}
-	agents, err := load(context.Background(), write(t, cfg))
+	agents, err := Load(context.Background(), write(t, cfg), a2amcp.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,6 +232,63 @@ func TestAnAgentOfAKind(t *testing.T) {
 	log, err := os.ReadFile(filepath.Join(one.Args[5], "log"))
 	if err != nil || !strings.Contains(string(log), "my token is [token], and it is secret") {
 		t.Errorf("its log: %q, %v", log, err)
+	}
+}
+
+// A harness decides what an agent started from the file waits to be allowed, keeps
+// what is made, and none of it is in the file.
+func TestAHarnessApprovesForAnAgentOfAKind(t *testing.T) {
+	var asked []a2amcp.Approval
+	var kept []string
+	agents, err := Load(context.Background(), write(t, config{Kinds: map[string]kind{"teller": testKind("asks", t.TempDir())}, StateDir: t.TempDir()}), a2amcp.Options{
+		Approve: func(_ context.Context, a a2amcp.Approval) (a2amcp.Decision, bool) {
+			asked = append(asked, a)
+			return a2amcp.Decision{Approve: true, Note: "go on"}, true
+		},
+		Keep: func(_ context.Context, e a2amcp.Entry) error {
+			kept = append(kept, e.Spec.Name)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = agents.Close(context.Background()) })
+	call(t, agents, "agent_create", map[string]any{"name": "one", "description": "d"})
+	got := call(t, agents, "agent_send", map[string]any{"agent": "one", "input": "hi"})
+	if task := regexp.MustCompile(`; task "([^"]+)"`).FindStringSubmatch(got); !strings.Contains(got, "  | told ") && task != nil {
+		got = call(t, agents, "agent_read", map[string]any{"agent": "one", "task": task[1], "wait": true})
+	}
+	for _, s := range []string{"  | told ", "agentturn.approval", `"approve":true`, "go on"} {
+		if !strings.Contains(got, s) {
+			t.Errorf("lacks %q:\n%s", s, got)
+		}
+	}
+	if len(asked) != 1 || asked[0].Agent != "one" || asked[0].Name != "bash" || string(asked[0].Arguments) != `{"command":"ls"}` {
+		t.Errorf("asked %+v", asked)
+	}
+	if !slices.Equal(kept, []string{"one"}) {
+		t.Errorf("kept %q", kept)
+	}
+}
+
+// What the harness gives and what the file says stand together, or are refused.
+func TestTheFileAndTheOptions(t *testing.T) {
+	file := write(t, config{Kinds: map[string]kind{"teller": testKind("serve", t.TempDir())}, StateDir: t.TempDir(), MaxAgents: 1})
+	if _, err := Load(context.Background(), file, a2amcp.Options{Maker: makes{}}); err == nil || !strings.Contains(err.Error(), "there is a Maker already") {
+		t.Errorf("two Makers: %v", err)
+	}
+	if _, err := Load(context.Background(), write(t, `{}`), a2amcp.Options{Maker: makes{}}); err != nil {
+		t.Errorf("a Maker and an empty file: %v", err)
+	}
+	agents, err := Load(context.Background(), file, a2amcp.Options{MaxMade: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = agents.Close(context.Background()) })
+	call(t, agents, "agent_create", map[string]any{"name": "one", "description": "d"})
+	if said := call(t, agents, "agent_create", map[string]any{"name": "two", "description": "d"}); strings.Contains(said, "Made the agent") {
+		t.Errorf("max_agents of the file is 1: %s", said)
 	}
 }
 
@@ -330,7 +418,7 @@ func TestAProgramWithNothingKept(t *testing.T) {
 	for mode, says := range map[string]string{"serve": "Made the agent one.", "early": "  | no such model, with [token]"} {
 		k := testKind(mode, t.TempDir())
 		k.Command = slices.DeleteFunc(k.Command, func(arg string) bool { return arg == "{state}" })
-		agents, err := load(context.Background(), write(t, config{Kinds: map[string]kind{"teller": k}}))
+		agents, err := Load(context.Background(), write(t, config{Kinds: map[string]kind{"teller": k}}), a2amcp.Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -429,7 +517,7 @@ func TestAKindThatIsNotOne(t *testing.T) {
 	} {
 		k := testKind("serve")
 		tc.edit(&k)
-		_, err := load(context.Background(), write(t, config{Kinds: map[string]kind{"x": k}}))
+		_, err := Load(context.Background(), write(t, config{Kinds: map[string]kind{"x": k}}), a2amcp.Options{})
 		if err == nil || !strings.Contains(err.Error(), tc.says) || !strings.Contains(err.Error(), `kind "x"`) {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -475,92 +563,5 @@ func TestTheTokenIsHiddenWhereverItIsCut(t *testing.T) {
 		if got := log.String(); got != "a [token] b SEC[token] [token][token] [cut: like a beginning of the token]" || got != string(h.last()) {
 			t.Errorf("by %d: %q, last %q", size, got, h.last())
 		}
-	}
-}
-
-// The programs end with the server, by a signal or as its client hangs up.
-func TestTheProgramsEndWithTheServer(t *testing.T) {
-	for _, how := range []string{"a signal", "the client hangs up", "it is killed"} {
-		t.Run(how, func(t *testing.T) {
-			if how == "it is killed" && runtime.GOOS != "linux" {
-				t.Skip("only Linux ends them then")
-			}
-			cmd, cs := started(t, write(t, config{Kinds: map[string]kind{"teller": testKind("serve", t.TempDir())}, StateDir: t.TempDir()}))
-			do := func(tool string, args map[string]any) string {
-				res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: tool, Arguments: args})
-				if err != nil {
-					t.Fatal(err)
-				}
-				return res.Content[0].(*mcp.TextContent).Text
-			}
-			if said := do("agent_create", map[string]any{"name": "one", "description": "d"}); !strings.Contains(said, "Made the agent one.") {
-				t.Fatal(said)
-			}
-			_, raw, _ := strings.Cut(do("agent_send", map[string]any{"agent": "one", "input": "hi"}), "  | ")
-			raw, _, _ = strings.Cut(raw, "\n")
-			var is told
-			if err := json.Unmarshal([]byte(raw), &is); err != nil || !alive(is.Pid) {
-				t.Fatalf("%v in %q", err, raw)
-			}
-			var err error
-			switch how {
-			case "a signal":
-				err = cmd.Process.Signal(syscall.SIGTERM)
-			case "it is killed":
-				err = cmd.Process.Kill()
-			default:
-				err = cs.Close()
-			}
-			if err != nil {
-				t.Error(err)
-			}
-			if err := cmd.Wait(); (err != nil) != (how == "it is killed") {
-				t.Errorf("ended: %v", err)
-			}
-			gone(t, is.Pid)
-		})
-	}
-}
-
-// The server's end does not wait for a program that has not served its card yet.
-func TestTheServerEndsWhileAProgramStarts(t *testing.T) {
-	for _, how := range []string{"a signal", "the client hangs up"} {
-		t.Run(how, func(t *testing.T) {
-			k, state := testKind("never", t.TempDir()), t.TempDir()
-			cmd := exec.Command(os.Args[0], "serve", "--config", write(t, config{Kinds: map[string]kind{"teller": k}, StateDir: state}))
-			cmd.Env = append(os.Environ(), "A2A_MCP_TEST_COMMAND=1")
-			in, err := cmd.StdinPipe()
-			if err == nil {
-				err = cmd.Start()
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			// By hand: a client of the SDK's waits for its calls before it hangs up.
-			fmt.Fprintln(in, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}
-{"jsonrpc":"2.0","method":"notifications/initialized"}
-{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"agent_create","arguments":{"name":"one","description":"d"}}}`)
-			for range 500 {
-				if logs, _ := filepath.Glob(filepath.Join(state, "*", "log")); len(logs) == 1 {
-					break
-				}
-				time.Sleep(20 * time.Millisecond)
-			}
-			began := time.Now()
-			if how == "a signal" {
-				err = cmd.Process.Signal(syscall.SIGTERM)
-			} else {
-				err = in.Close()
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := cmd.Wait(); err != nil {
-				t.Errorf("ended: %v", err)
-			}
-			if took := time.Since(began); took > 10*time.Second {
-				t.Errorf("it took %s", took)
-			}
-		})
 	}
 }

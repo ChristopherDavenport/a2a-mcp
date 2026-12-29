@@ -14,6 +14,7 @@ versions may break the API.
 - Added: `wait` of `agent_read`: the answer comes when the task ends or asks something, or after `Options.Wait`, for a client that takes no MCP tasks.
 - Added: every event names the MCP task it belongs to, in `_meta` under `io.modelcontextprotocol/related-task`.
 - Changed: `Options.PollInterval` also sets how often the events are polled, which was every second. Unset it still is.
+- Added: the package `command`: `Load` makes the set of the command's config file for a Go harness, with the harness's own `Options`, so that it can approve for the agents of its `kinds`.
 
 ## v0.0.5 - 2026-12-29
 
