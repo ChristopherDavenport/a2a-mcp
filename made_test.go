@@ -634,6 +634,11 @@ func TestAnotherInThePlaceOfOneThatIsNotMadeAgain(t *testing.T) {
 	want(t, text(s.call("agents", `{}`)), `for "of before"`, "it could not be made again", `contexts "one"`)
 	m.fails(nil)
 	s.made("scout")
+	for i, e := range m.asked {
+		if !slices.Equal(e.Contexts, []string{"one"}) {
+			t.Errorf("the maker is asked, time %d, with the contexts %q", i, e.Contexts)
+		}
+	}
 	list := text(s.call("agents", `{}`))
 	want(t, list, `for "looks things up": you made it; idle; contexts "one"`)
 	want(t, ended(t, s.to("scout", "echo hi", `"context":"one"`)), "  | hi")

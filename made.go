@@ -98,7 +98,8 @@ type Entry struct {
 	Generation int `json:"generation,omitempty"`
 	// Closed says that the agent was closed: nothing of Spec but the name is set.
 	Closed bool `json:"closed,omitempty"`
-	// Contexts are the caller's with it, for [Agents.Restore]. [Options.Keep] is
+	// Contexts are the caller's with it, for [Agents.Restore], and for the [Maker]
+	// where the caller had the agent, or another it stands in for. [Options.Keep] is
 	// given none.
 	Contexts []string `json:"-"`
 }
@@ -207,7 +208,11 @@ func (a *Agents) reach(ctx context.Context, name string) (*agent, error) {
 // agent that cannot be had is ended.
 func (a *Agents) make(ctx context.Context, m *made, again bool) (*Made, error) {
 	name := m.entry.Spec.Name
-	got, err := a.opts.Maker.Make(ctx, m.entry, again)
+	e := m.entry
+	a.mu.Lock()
+	e.Contexts = slices.Clone(m.contexts)
+	a.mu.Unlock()
+	got, err := a.opts.Maker.Make(ctx, e, again)
 	if err == nil && (got == nil || got.Client == nil || got.Card == nil) {
 		err = errors.New("the harness made no agent that can be reached")
 	}
@@ -312,7 +317,7 @@ func (a *Agents) reserve(s Spec) (*made, error) {
 		case had.closing:
 			return nil, fmt.Errorf("the agent %s is being closed; make one of that name once it is", s.Name)
 		case had.why != "" && had.making == nil:
-			m := &made{entry: Entry{Spec: s, Generation: had.entry.Generation}, before: had.before, making: make(chan struct{}), contexts: had.contexts, tasks: had.tasks, instead: had}
+			m := &made{entry: Entry{Spec: s, Generation: had.entry.Generation}, before: had.before, making: make(chan struct{}), contexts: slices.Clone(had.contexts), tasks: maps.Clone(had.tasks), instead: had}
 			a.made[s.Name] = m
 			return m, nil
 		}

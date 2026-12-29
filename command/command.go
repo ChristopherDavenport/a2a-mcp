@@ -45,7 +45,7 @@ type entry struct {
 
 // Load makes the set of the agents the file at path names, with the options o. Of
 // those the file decides Maker, when it has kinds, and MaxMade, when it has
-// max_agents; its max_working is one more of the Limits, and o's Limits stand in for
+// max_agents (8 where neither says); its max_working is one more of the Limits, and o's Limits stand in for
 // its default.
 //
 // ctx bounds the reach for the configured agents, and once it ends no program is
