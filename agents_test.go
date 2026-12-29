@@ -728,7 +728,7 @@ func TestReadAndCancelRefuseWhatTheyDoNotHave(t *testing.T) {
 	r := newRig(t, a2amcp.Options{}, serveOptions{})
 	s := r.connect()
 	for _, tool := range []string{"agent_read", "agent_cancel"} {
-		want(t, text(s.call(tool, `{"agent":"fake","task":"t","context":"c"}`)), `unknown field "context"`, "agent and task")
+		want(t, text(s.call(tool, `{"agent":"fake","task":"t","context":"c"}`)), `unknown field "context"`, "the arguments are agent")
 	}
 }
 
