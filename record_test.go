@@ -381,7 +381,7 @@ func TestAnOriginThatIsNoSmallObjectIsDropped(t *testing.T) {
 // is taken from it.
 func TestTheHarnesssMetadataGoesWithEachMessage(t *testing.T) {
 	p := newPerson()
-	r := &rig{t: t, agents: a2amcp.New(a2amcp.Options{Approve: p.approve}), agent: serve(t, serveOptions{extension: true})}
+	r := &rig{t: t, agents: newSet(a2amcp.Options{Approve: p.approve}), agent: serve(t, serveOptions{extension: true})}
 	with := a2amcp.WithMessageMetadata(func(_ context.Context, msg *a2a.Message) map[string]any {
 		return map[string]any{"harness": "for " + msg.ContextID, "agentturn.steer": "no"}
 	})

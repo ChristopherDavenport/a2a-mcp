@@ -19,7 +19,7 @@ import (
 func (r *rig) restart(o a2amcp.Options) *rig {
 	r.t.Helper()
 	r.agents.Forget("fake")
-	n := &rig{t: r.t, agents: a2amcp.New(o), agent: r.agent}
+	n := &rig{t: r.t, agents: newSet(o), agent: r.agent}
 	n.add("fake", r.agent.client(r.t), r.agent.card)
 	return n
 }
@@ -323,7 +323,7 @@ func TestANameWithAnyMarks(t *testing.T) {
 	const name = `a/b %2F c`
 	agent := serve(t, serveOptions{})
 	set := func() *rig {
-		r := &rig{t: t, agents: a2amcp.New(a2amcp.Options{}), agent: agent}
+		r := &rig{t: t, agents: newSet(a2amcp.Options{}), agent: agent}
 		r.add(name, agent.client(t), agent.card)
 		return r
 	}

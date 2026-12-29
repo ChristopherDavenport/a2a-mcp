@@ -259,7 +259,7 @@ func TestAWorkingTaskIsFollowedAfterARestartOfOurSide(t *testing.T) {
 	})
 
 	// Another set, as after a restart, follows nothing.
-	again := &rig{t: t, agents: a2amcp.New(a2amcp.Options{}), agent: r.agent}
+	again := &rig{t: t, agents: newSet(a2amcp.Options{}), agent: r.agent}
 	again.add("fake", r.agent.client(t), r.agent.card)
 	s2 := again.connect()
 	followed := s2.send("right", fmt.Sprintf(`"task":%q`, task))

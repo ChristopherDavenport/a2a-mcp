@@ -615,6 +615,8 @@ func TestASendAndACloseAtOnce(t *testing.T) {
 		if res := receive(t, "the send", sent); res.IsError == closed.IsError {
 			t.Fatalf("round %d: %s\nand %s", i, text(res), text(closed))
 		}
+		// One whose close came second is still there, and there is a most.
+		s.closes(name, true)
 	}
 }
 

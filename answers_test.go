@@ -247,7 +247,8 @@ func (w *wire) Write(b []byte) (int, error) {
 func TestAClientIsAskedToReadAsOftenAsTheOptionSays(t *testing.T) {
 	for given, asked := range map[time.Duration]time.Duration{0: mcpserver.DefaultTaskPollInterval, 70 * time.Millisecond: 70 * time.Millisecond} {
 		t.Run(given.String(), func(t *testing.T) {
-			r := newRig(t, a2amcp.Options{PollInterval: given}, serveOptions{})
+			r := &rig{t: t, agents: a2amcp.New(a2amcp.Options{PollInterval: given}), agent: serve(t, serveOptions{})}
+			r.add("fake", r.agent.client(t), r.agent.card)
 			server, err := r.agents.Server()
 			if err != nil {
 				t.Fatal(err)

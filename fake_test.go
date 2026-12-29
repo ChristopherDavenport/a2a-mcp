@@ -5,6 +5,7 @@ package a2amcp_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -754,9 +755,16 @@ type rig struct {
 	agent  *served
 }
 
+// newSet is a set whose client reads an open MCP task often, unless o says how
+// often: nearly every test waits for one's end.
+func newSet(o a2amcp.Options) *a2amcp.Agents {
+	o.PollInterval = cmp.Or(o.PollInterval, 10*time.Millisecond)
+	return a2amcp.New(o)
+}
+
 func newRig(t *testing.T, o a2amcp.Options, so serveOptions) *rig {
 	t.Helper()
-	r := &rig{t: t, agents: a2amcp.New(o), agent: serve(t, so)}
+	r := &rig{t: t, agents: newSet(o), agent: serve(t, so)}
 	r.add("fake", r.agent.client(t), r.agent.card)
 	return r
 }
