@@ -139,6 +139,9 @@ func TestAgentsOfAFile(t *testing.T) {
 			t.Errorf("%s: %s", name, got)
 		}
 	}
+	// The server has nothing at /: a request there is of another process, which
+	// knew the port as someone else's.
+	delete(newer.auth, "/")
 	for path, auth := range newer.auth {
 		if strings.Trim(auth, ";") == "" || strings.ReplaceAll(auth, "Bearer secret-token;", "") != "" {
 			t.Errorf("%s: Authorization %q", path, auth)

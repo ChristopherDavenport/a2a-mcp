@@ -222,9 +222,7 @@ func TestAnErrorNamesNoURL(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := &rig{t: t, agents: a2amcp.New(a2amcp.Options{}), agent: agent}
-	if err := r.agents.Add("fake", client, card); err != nil {
-		t.Fatal(err)
-	}
+	r.add("fake", client, card)
 	s := r.connect()
 	res := s.send("slow on", "")
 	task, _ := ids(t, res)

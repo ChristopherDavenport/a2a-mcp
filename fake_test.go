@@ -757,10 +757,18 @@ type rig struct {
 func newRig(t *testing.T, o a2amcp.Options, so serveOptions) *rig {
 	t.Helper()
 	r := &rig{t: t, agents: a2amcp.New(o), agent: serve(t, so)}
-	if err := r.agents.Add("fake", r.agent.client(t), r.agent.card); err != nil {
-		t.Fatal(err)
-	}
+	r.add("fake", r.agent.client(t), r.agent.card)
 	return r
+}
+
+// add adds an agent until the test ends. A task still followed then would be read
+// for an hour more at the port the agent had, which another process may have by now.
+func (r *rig) add(name string, client *a2aclient.Client, card *a2a.AgentCard, opts ...a2amcp.AgentOption) {
+	r.t.Helper()
+	if err := r.agents.Add(name, client, card, opts...); err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Cleanup(func() { r.agents.Forget(name) })
 }
 
 // session is an MCP client of the rig's server.

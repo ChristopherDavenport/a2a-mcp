@@ -20,9 +20,7 @@ func (r *rig) restart(o a2amcp.Options) *rig {
 	r.t.Helper()
 	r.agents.Forget("fake")
 	n := &rig{t: r.t, agents: a2amcp.New(o), agent: r.agent}
-	if err := n.agents.Add("fake", r.agent.client(r.t), r.agent.card); err != nil {
-		r.t.Fatal(err)
-	}
+	n.add("fake", r.agent.client(r.t), r.agent.card)
 	return n
 }
 
@@ -326,9 +324,7 @@ func TestANameWithAnyMarks(t *testing.T) {
 	agent := serve(t, serveOptions{})
 	set := func() *rig {
 		r := &rig{t: t, agents: a2amcp.New(a2amcp.Options{}), agent: agent}
-		if err := r.agents.Add(name, agent.client(t), agent.card); err != nil {
-			t.Fatal(err)
-		}
+		r.add(name, agent.client(t), agent.card)
 		return r
 	}
 	old := set()

@@ -167,9 +167,7 @@ func TestTheEndpointIsTheClients(t *testing.T) {
 		"no card":  {bare, &listed, r.agent.srv.URL},
 		"unlisted": {client, &unlisted, ""},
 	} {
-		if err := r.agents.Add(name, tc.client, tc.card); err != nil {
-			t.Fatal(err)
-		}
+		r.add(name, tc.client, tc.card)
 		res := r.connect().call("agent_send", fmt.Sprintf(`{"agent":%q,"input":"echo x"}`, name))
 		if got := reached(t, res); got == nil || got.URL != tc.url || got.Task == "" {
 			t.Errorf("%s: record %+v, want url %q", name, got, tc.url)
@@ -290,9 +288,7 @@ func TestARefusalNamesNoOtherAgentsTask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.agents.Add("other", client, r.agent.card); err != nil {
-		t.Fatal(err)
-	}
+	r.add("other", client, r.agent.card)
 	s := r.connect()
 	mine := s.send("slow mine", "")
 	task, _ := ids(t, mine)
@@ -389,9 +385,7 @@ func TestTheHarnesssMetadataGoesWithEachMessage(t *testing.T) {
 	with := a2amcp.WithMessageMetadata(func(_ context.Context, msg *a2a.Message) map[string]any {
 		return map[string]any{"harness": "for " + msg.ContextID, "agentturn.steer": "no"}
 	})
-	if err := r.agents.Add("fake", r.agent.client(t), r.agent.card, with); err != nil {
-		t.Fatal(err)
-	}
+	r.add("fake", r.agent.client(t), r.agent.card, with)
 	s := r.connect()
 	first := s.send("steer", `"context":"mine"`)
 	task, _ := ids(t, first)
