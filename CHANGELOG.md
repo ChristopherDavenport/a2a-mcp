@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.6 - 2026-12-30
 
 - Added: agents a client makes: with `Options.Maker` a set has the tools `agent_create` and `agent_close`. The harness starts and ends an agent (`Maker`, `Made`); names, contexts and tasks of the caller's, limits and the close are the package's. Without a `Maker` the tools are as before.
 - Added: `Options.Keep` and `Agents.Restore`: a harness keeps the agents its caller made and gives them back after a restart, without their tasks of before. `Agents.Close` ends every agent made.
