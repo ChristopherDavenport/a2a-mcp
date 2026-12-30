@@ -12,6 +12,12 @@
 // Each is reached as package connect reaches it, with the value of the
 // variable token_env names as its token.
 //
+// With "kinds" the client may make agents of its own, each a program that serves
+// A2A on this machine, started for it and stopped when it is closed or serve ends:
+//
+//	{"kinds": {"coder": {"description": "Writes code.", "command": ["my-agent", "--port", "{port}"],
+//	  "url": "http://127.0.0.1:{port}", "token_env": "MY_AGENT_TOKEN", "dirs": ["/home/me/src"]}}}
+//
 // serve runs until its input closes or a stop signal arrives: SIGINT,
 // SIGTERM, SIGQUIT or SIGHUP, the last unless the program was started with it
 // ignored, as nohup starts it.
@@ -21,38 +27,26 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"os/signal"
 	"runtime/debug"
-	"slices"
 	"syscall"
+	"time"
 
 	a2amcp "github.com/ChristopherDavenport/a2a-mcp"
-	"github.com/ChristopherDavenport/a2a-mcp/connect"
+	"github.com/ChristopherDavenport/a2a-mcp/command"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-type config struct {
-	Agents map[string]entry `json:"agents"`
-}
-
-type entry struct {
-	URL string `json:"url"`
-	// TokenEnv names the environment variable holding the bearer token.
-	TokenEnv string `json:"token_env,omitempty"`
-}
-
 const usage = `Usage: a2a-mcp <command>
 
-  serve --config FILE  serve the agents of the JSON file FILE over MCP on standard input and output
+  serve --config FILE  serve the agents of the JSON file FILE, and let the client make those of its
+                       kinds, over MCP on standard input and output
   version              print the version
   help                 print this
 `
@@ -61,6 +55,10 @@ const usage = `Usage: a2a-mcp <command>
 // a longer one, and its own bound is 16 MiB: this leaves room for an
 // agent_send with files of more than their 8 MiB to be refused in words.
 const maxLine = 64 << 20
+
+// closeWait bounds the end of the agents made, their work's and their programs'
+// together, but for a program that has to be killed.
+const closeWait = 30 * time.Second
 
 // stopSignals are the signals that end serve. SIGHUP is one only when it is
 // not ignored now: nohup starts a program with it ignored so that the program
@@ -120,56 +118,23 @@ func serve(args []string, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), stopSignals()...)
 	defer stop()
-	agents, err := load(ctx, *path)
+	agents, err := command.Load(ctx, *path, a2amcp.Options{Version: version()})
 	var server *mcp.Server
 	if err == nil {
 		server, err = agents.Server()
 	}
 	if err == nil {
 		err = server.Run(ctx, &mcp.StdioTransport{MaxLineLength: maxLine})
+		// The programs end with the server, however it ends.
+		cctx, cancel := context.WithTimeout(context.Background(), closeWait)
+		defer cancel()
+		if cerr := agents.Close(cctx); cerr != nil {
+			fmt.Fprintf(stderr, "a2a-mcp: %v\n", cerr)
+		}
 	}
 	if err != nil && ctx.Err() == nil {
 		fmt.Fprintf(stderr, "a2a-mcp: %v\n", err)
 		return 1
 	}
 	return 0
-}
-
-// load makes the set of the agents the file at path names.
-func load(ctx context.Context, path string) (*a2amcp.Agents, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var cfg config
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&cfg); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	if len(cfg.Agents) == 0 {
-		return nil, fmt.Errorf("%s: no agents", path)
-	}
-	agents := a2amcp.New(a2amcp.Options{Version: version()})
-	for _, name := range slices.Sorted(maps.Keys(cfg.Agents)) {
-		if err := add(ctx, agents, name, cfg.Agents[name]); err != nil {
-			return nil, fmt.Errorf("agent %q: %w", name, err)
-		}
-	}
-	return agents, nil
-}
-
-// add reaches the agent of one entry and adds it under name.
-func add(ctx context.Context, agents *a2amcp.Agents, name string, e entry) error {
-	var token string
-	if e.TokenEnv != "" {
-		if token = os.Getenv(e.TokenEnv); token == "" {
-			return fmt.Errorf("the environment variable %s is empty", e.TokenEnv)
-		}
-	}
-	client, card, err := connect.Dial(ctx, e.URL, connect.Options{Token: token})
-	if err != nil {
-		return err
-	}
-	return agents.Add(name, client, card)
 }

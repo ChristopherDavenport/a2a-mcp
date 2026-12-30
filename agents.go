@@ -113,15 +113,16 @@ type Options struct {
 	// Version is the version the MCP server reports; empty is "0.0.0".
 	Version string
 	// Wait is how long agent_send waits for an agent to answer or to name a
-	// task, and how long a task may go on showing a question that was
-	// answered; zero is [DefaultWait].
+	// task, how long an agent_read that waits does, and how long a task may go on
+	// showing a question that was answered; zero is [DefaultWait].
 	Wait time.Duration
 	// LostAfter is how long reads of a followed task may fail before it is
 	// given up as lost; zero is [DefaultLostAfter].
 	LostAfter time.Duration
 	// PollInterval is how often the server asks a client to read an open MCP
 	// task, whose end a client that does so sees up to that much later; zero
-	// is [mcpserver.DefaultTaskPollInterval]. A client may read less often.
+	// is [mcpserver.DefaultTaskPollInterval]. A client may read less often. It is
+	// as often that a client is asked to poll the events; zero is once a second.
 	PollInterval time.Duration
 	// Approve decides a call an agent's task waits to be allowed, one call at
 	// a time. It is the harness's: no model is asked and nothing of the call
@@ -131,6 +132,22 @@ type Options struct {
 	// decision: the task is left waiting and the MCP task ends saying so.
 	// With Approve nil every wait ends so.
 	Approve func(context.Context, Approval) (Decision, bool)
+	// Maker makes agents for the caller, who then has the tools agent_create and
+	// agent_close. With nil there are neither.
+	Maker Maker
+	// Keep is told of each agent the caller made, before a message can get to it,
+	// and of each it closed, for a harness that gives them back with
+	// [Agents.Restore]. An error on a new one ends it. nil keeps nothing.
+	Keep func(context.Context, Entry) error
+	// MaxMade is how many agents the caller may have made and not closed; zero is
+	// [DefaultMaxMade].
+	MaxMade int
+	// CloseWait is how long the close of an agent waits for its work to end after
+	// it was cancelled; zero is [DefaultCloseWait].
+	CloseWait time.Duration
+	// Limits bound the messages worked on at once, each in all the sets that
+	// have it. A message past one is refused.
+	Limits []*Limit
 }
 
 // Agents is a set of A2A agents by name, served to one caller.
@@ -140,8 +157,18 @@ type Agents struct {
 	// whole for the artifact to be told as an event.
 	tellAfter time.Duration
 
-	mu     sync.Mutex
+	// args is what agent_create takes, by the Maker.
+	args Arguments
+
+	mu sync.Mutex
+	// agents are those there to be sent to, and made those the caller has made, by
+	// name: one that is made is in both.
 	agents map[string]*agent
+	made   map[string]*made
+	// closed is the generation of the next agent made under a name.
+	closed map[string]int
+	// ending says that Close was called.
+	ending bool
 	server *mcp.Server
 	events map[string]*mcpserver.EventType
 	// polled is set once a poll has given this client an artifact event.
@@ -157,13 +184,24 @@ type agent struct {
 	card   *a2a.AgentCard
 	// metadata is [WithMessageMetadata]'s.
 	metadata func(context.Context, *a2a.Message) map[string]any
+	// newContext and preface are [Made]'s.
+	newContext func() string
+	preface    string
 	// url is the client's endpoint, "" when it is not known.
 	url string
-	// alive is done once the agent is forgotten, which forget does.
+	// made is what is known of one the caller made, nil for one that was added.
+	made *made
+	// alive is done once the agent is forgotten, which forget does, its cause why
+	// its tasks are followed no longer.
 	alive   context.Context
-	forget  context.CancelFunc
+	forget  context.CancelCauseFunc
 	follows map[a2a.TaskID]*follow // guarded by set.mu
 }
+
+// reason is why an agent was forgotten, as the results of its tasks say it.
+type reason string
+
+func (r reason) Error() string { return string(r) }
 
 // New returns an empty set. Whoever connects to its server is one caller,
 // who shares its tasks and events: a harness gives each caller its own set
@@ -171,7 +209,13 @@ type agent struct {
 func New(o Options) *Agents {
 	o.Wait = cmp.Or(o.Wait, DefaultWait)
 	o.LostAfter = cmp.Or(o.LostAfter, DefaultLostAfter)
-	return &Agents{opts: o, tellAfter: time.Second, agents: map[string]*agent{}}
+	o.MaxMade = cmp.Or(o.MaxMade, DefaultMaxMade)
+	o.CloseWait = cmp.Or(o.CloseWait, DefaultCloseWait)
+	a := &Agents{opts: o, tellAfter: time.Second, agents: map[string]*agent{}, made: map[string]*made{}, closed: map[string]int{}}
+	if o.Maker != nil {
+		a.args = o.Maker.Arguments()
+	}
+	return a
 }
 
 // AgentOption tunes one agent of [Agents.Add].
@@ -214,11 +258,10 @@ func (a *Agents) Add(name string, client *a2aclient.Client, card *a2a.AgentCard,
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if _, ok := a.agents[name]; ok {
+	if a.agents[name] != nil || a.made[name] != nil {
 		return fmt.Errorf("a2amcp: agent %q is added already", name)
 	}
-	alive, forget := context.WithCancel(context.Background())
-	ag := &agent{set: a, name: name, client: client, card: card, url: endpoint(client, card), alive: alive, forget: forget, follows: map[a2a.TaskID]*follow{}}
+	ag := newAgent(a, name, client, card)
 	for _, opt := range opts {
 		opt(ag)
 	}
@@ -226,31 +269,47 @@ func (a *Agents) Add(name string, client *a2aclient.Client, card *a2a.AgentCard,
 	return nil
 }
 
-// Forget drops the agent and follows its tasks no longer: their MCP tasks
+func newAgent(a *Agents, name string, client *a2aclient.Client, card *a2a.AgentCard) *agent {
+	alive, forget := context.WithCancelCause(context.Background())
+	return &agent{set: a, name: name, client: client, card: card, url: endpoint(client, card), alive: alive, forget: forget, follows: map[a2a.TaskID]*follow{}}
+}
+
+// Forget drops an agent that was added and follows its tasks no longer: their MCP tasks
 // end saying so. The tasks are not cancelled. The client and what the options
 // gave are held no longer than a call under way needs them, though the result
-// of an MCP task that has ended can be read until its time is up.
+// of an MCP task that has ended can be read until its time is up. One the caller
+// made is not forgotten but closed, by agent_close or [Agents.Close].
 func (a *Agents) Forget(name string) {
 	a.mu.Lock()
 	ag := a.agents[name]
+	if ag == nil || ag.made != nil {
+		a.mu.Unlock()
+		return
+	}
 	delete(a.agents, name)
 	a.mu.Unlock()
-	if ag != nil {
-		ag.forget()
-	}
+	ag.forget(reason(lostForgotten))
 }
 
 // bare is what an ended follow needs of its agent, to name it: nothing that the
 // harness gave.
 func (ag *agent) bare() *agent { return &agent{set: ag.set, name: ag.name, url: ag.url} }
 
+// agent is the agent of the name, which it does not start.
 func (a *Agents) agent(name string) (*agent, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if ag, ok := a.agents[name]; ok {
+	switch ag, m := a.agents[name], a.made[name]; {
+	case m != nil && m.fell:
+		return nil, fmt.Errorf("the agent %s has ended by itself and takes no message; close it with %s, and make another", name, toolClose)
+	case ag != nil:
 		return ag, nil
+	case m != nil:
+		return nil, fmt.Errorf("the agent %s is not started and has no task here%s", name, m.past())
 	}
-	return nil, fmt.Errorf("there is no agent %q; the agents are %q", name, slices.Sorted(maps.Keys(a.agents)))
+	names := slices.AppendSeq(slices.Collect(maps.Keys(a.agents)), maps.Keys(a.made))
+	slices.Sort(names)
+	return nil, fmt.Errorf("there is no agent %q; the agents are %q", name, slices.Compact(names))
 }
 
 // Server returns the MCP server of the set, the same one at each call.
@@ -260,7 +319,16 @@ func (a *Agents) Server() (*mcp.Server, error) {
 	if a.server != nil {
 		return a.server, nil
 	}
-	s, err := mcpserver.Options{Instructions: instructions}.NewServer("a2a-mcp", cmp.Or(a.opts.Version, "0.0.0"), a.tools()...)
+	for _, name := range []string{argName, argDescription, argInstructions, argWorkdir, argKind} {
+		if _, ok := a.args.Extra[name]; ok {
+			return nil, fmt.Errorf("a2amcp: %q of Arguments.Extra is an argument of %s's own", name, toolCreate)
+		}
+	}
+	says := instructions
+	if a.opts.Maker != nil {
+		says += " " + toolCreate + " makes an agent of your own, and " + toolClose + " ends it."
+	}
+	s, err := mcpserver.Options{Instructions: says}.NewServer("a2a-mcp", cmp.Or(a.opts.Version, "0.0.0"), a.tools()...)
 	if err != nil {
 		return nil, err
 	}

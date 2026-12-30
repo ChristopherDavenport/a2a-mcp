@@ -28,6 +28,48 @@ Whoever connects to a server shares its tasks and events. MCP names no caller,
 so callers are kept apart only where each has a connection of its own: a
 harness gives each caller its own `Agents` set. There are no session keys.
 
+## An agent a caller makes
+
+Making an agent is three things: starting something that speaks A2A, which only the
+harness knows how to do; deciding whether this caller may, which is the harness's
+as well; and everything between, which every harness would write again. The last is
+here: names, what a name means once it was closed, which contexts and tasks are the
+caller's, a message to an agent that is still being made, how many may work, and a
+close that does not lose work unasked. So `Maker` is one function that starts an
+agent and a description of its arguments, and `Made` says how it ends. The command's
+`kinds` are a `Maker` like any other, and have nothing a harness could not: package
+`command` reads the config, and the command is one caller of it. So a harness that
+wants to approve for such agents loads the file itself, and MCP carries no approval.
+
+There is one server either way. The two tools are there from the start or not at
+all, and an agent made later changes no tool, as one added does not.
+
+The set does not write anything down. `Keep` tells the harness what to, and
+`Restore` takes it back; a restored agent is made when it is first sent to, so a
+restart starts nothing by itself. A call about a task starts none either: an agent
+that is not there has no task that is known here, and what a caller wants of one from
+before a restart it gets by going on in its context.
+
+An agent that was made and cannot be had, as when it could not be kept, is ended
+while its name is still held. A message that waited for it would else have it made
+again under a create that then takes the name away, and nobody would end that one.
+
+A name closed and used again is another agent. A context or task of the first is
+refused before the second is asked, in words that do not say whether it was there:
+the id may be from anywhere, and an agent that keeps its contexts across a restart
+would take it.
+
+The maker's functions are called with nothing locked, since a harness that ends an
+agent may well ask the set about another. A close that the harness refuses leaves
+the agent there, as when its work could not be brought back yet.
+
+A task that waits for its caller holds no place in a `Limit`. The limit bounds
+work, and a caller that never answers would otherwise be refused new work for good.
+
+What the caller writes for an agent, its instructions, goes before the first message
+of a context, for a program that has no other way to be told. A harness that builds
+the agent itself puts them where they belong and gives no `Preface`.
+
 ## A follow and its MCP task
 
 A follow is one stretch of one A2A task's work, from a message until the task
@@ -37,7 +79,7 @@ so has several follows, one after another.
 
 No follow runs for ever without a bound or a way to end it: the agent no
 longer knows the task, reads fail for `Options.LostAfter`, the agent is
-forgotten, or an answer is not taken within `Options.Wait`.
+forgotten, closed or has died, or an answer is not taken within `Options.Wait`.
 
 ## The id
 
@@ -100,6 +142,12 @@ message and not the client's call, whose context stops at MCP.
 
 A call given up before the agent named a task has its task cancelled once it
 is named, and nothing says so: the call is over, and no result carries it.
+
+## A client without MCP tasks
+
+Most have none. Such a one learns that work ended by asking, and a model that asks
+in a loop spends a turn on each. So `agent_read` can wait, for as long as the server
+holds any call.
 
 ## It reads before it subscribes
 

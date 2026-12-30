@@ -1,11 +1,15 @@
 package a2amcp_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,10 +23,8 @@ import (
 func (r *rig) restart(o a2amcp.Options) *rig {
 	r.t.Helper()
 	r.agents.Forget("fake")
-	n := &rig{t: r.t, agents: a2amcp.New(o), agent: r.agent}
-	if err := n.agents.Add("fake", r.agent.client(r.t), r.agent.card); err != nil {
-		r.t.Fatal(err)
-	}
+	n := &rig{t: r.t, agents: newSet(o), agent: r.agent}
+	n.add("fake", r.agent.client(r.t), r.agent.card)
 	return n
 }
 
@@ -187,6 +189,35 @@ func TestAnAgentThatIsAwayAtTheFind(t *testing.T) {
 	}
 }
 
+// An agent that is back between a read that failed and the subscribe is read
+// again: its stream alone may say nothing.
+func TestAnAgentBackBetweenTheReadAndTheSubscribe(t *testing.T) {
+	r := newRig(t, a2amcp.Options{}, serveOptions{})
+	r.agent.bare = true
+	id, task := r.begun("slow back")
+	s := r.restart(a2amcp.Options{}).connect()
+	r.agent.fail()
+	found := s.found(id)
+	var back atomic.Bool
+	var handler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		body, err := io.ReadAll(req.Body)
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		away := !back.Load()
+		if err != nil || strings.Contains(string(body), `"GetTask"`) {
+			back.Store(true)
+		}
+		if away {
+			http.Error(w, "broken", http.StatusBadGateway)
+			return
+		}
+		(*r.agent.working).ServeHTTP(w, req)
+	})
+	r.agent.handler.Store(&handler)
+	eventually(t, "it is read", func() bool { return state(t, found).Message == "working" })
+	r.agent.release("back")
+	want(t, outcome(t, found), task, "completed", "  | done back")
+}
+
 // A stream lost is taken up from a read: what changed while the agent could
 // not be heard is seen with no further word from it, though a resubscribe
 // gives no snapshot.
@@ -325,10 +356,8 @@ func TestANameWithAnyMarks(t *testing.T) {
 	const name = `a/b %2F c`
 	agent := serve(t, serveOptions{})
 	set := func() *rig {
-		r := &rig{t: t, agents: a2amcp.New(a2amcp.Options{}), agent: agent}
-		if err := r.agents.Add(name, agent.client(t), agent.card); err != nil {
-			t.Fatal(err)
-		}
+		r := &rig{t: t, agents: newSet(a2amcp.Options{}), agent: agent}
+		r.add(name, agent.client(t), agent.card)
 		return r
 	}
 	old := set()

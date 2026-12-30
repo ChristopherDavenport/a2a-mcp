@@ -6,6 +6,7 @@ package a2amcp
 // approval are the MCP task's.
 
 import (
+	"cmp"
 	"encoding/json"
 	"time"
 
@@ -24,12 +25,15 @@ const (
 	// data has agent, task, context, artifact and text. For a client that
 	// polls them the result names such an artifact and does not repeat it.
 	ArtifactEvent = "a2a.artifact"
+
+	// relatedTask is MCP's name in _meta for the MCP task a message is about.
+	relatedTask = "io.modelcontextprotocol/related-task"
 )
 
 const eventSchema = `{"type":"object","properties":{"agent":{"type":"string"},"task":{"type":"string"},"context":{"type":"string"},"artifact":{"type":"string"},"text":{"type":"string"}},"required":["agent","task","text"]}`
 
 func (a *Agents) addEvents(s *mcp.Server) (map[string]*mcpserver.EventType, error) {
-	events, err := mcpserver.AddEvents(s, mcpserver.EventsOptions{DefaultNextPoll: time.Second})
+	events, err := mcpserver.AddEvents(s, mcpserver.EventsOptions{DefaultNextPoll: cmp.Or(a.opts.PollInterval, time.Second)})
 	if err != nil {
 		return nil, err
 	}
@@ -65,5 +69,10 @@ func (f *follow) emit(name, thing string, data map[string]any, origin json.RawMe
 	}
 	// An event that does not fit its schema is a fault here, and the task's
 	// result still comes.
-	_ = f.agent.set.events[name].Emit(mcpserver.Event{ID: f.agent.name + "/" + string(f.task.ID) + "/" + thing, Data: raw, Meta: f.wordsMeta(origin)})
+	meta := f.wordsMeta(origin)
+	if meta == nil {
+		meta = map[string]any{}
+	}
+	meta[relatedTask] = map[string]any{"taskId": f.handle(f.task.ID)}
+	_ = f.agent.set.events[name].Emit(mcpserver.Event{ID: f.agent.name + "/" + string(f.task.ID) + "/" + thing, Data: raw, Meta: meta})
 }

@@ -1,7 +1,8 @@
 # a2a-mcp
 
 An ordinary MCP server for A2A agents: the package `a2amcp`, the package
-`connect`, which reaches an agent at a URL, and the command `cmd/a2a-mcp`.
+`connect`, which reaches an agent at a URL, the package `command`, which makes a
+set from the command's config, and the command `cmd/a2a-mcp`.
 The design is `docs/design.md`; read it before changing the shape.
 
 ## What holds
@@ -24,7 +25,14 @@ The design is `docs/design.md`; read it before changing the shape.
   server started since reads it back, so its form is not to change. A model
   and an event see the A2A id alone.
 - No follow runs for ever without a bound or a way to end it: a task lost,
-  reads failing, an agent forgotten, an answer not taken.
+  reads failing, an agent forgotten, closed or gone, an answer not taken.
+- A `Maker` starts and ends an agent, and the rest of a made agent's life is the
+  package's. Whether a caller may make one is the harness's to decide before the
+  call gets here: there is no permission in this module. What a `Maker` gives, and
+  `Keep`, is called with nothing locked.
+- The command runs only programs its config names. A directory a model gives is
+  resolved with its links and lies in the kind's `dirs`. An agent's token goes in
+  its program's environment alone: no argument, no log and no error has it.
 
 ## Module
 
@@ -45,7 +53,10 @@ The design is `docs/design.md`; read it before changing the shape.
 ## Layout
 
 - The root package, `a2amcp`: `agents.go`, the set of agents, its options and
-  MCP server, and the calls to an agent; `tools.go`, the four tools;
+  MCP server, and the calls to an agent; `tools.go`, the four tools there
+  always are; `made.go`, the agents a caller makes, from `Maker` to their
+  close, and `making.go`, the two tools for them; `limit.go`, how many messages
+  may be worked on;
   `follow.go`, following one stretch of a task by stream, reads and
   subscribe, which is the MCP task and is found again by its id;
   `approve.go`, asking the harness about a wait and sending what it decides;
@@ -54,8 +65,10 @@ The design is `docs/design.md`; read it before changing the shape.
 - `connect`: `Dial`, an agent's client and card from its URL. Requests stay at
   the URL's origin, and a token goes over https or loopback alone. It imports
   no other package of the module.
-- `cmd/a2a-mcp`: the command, `serve`, `version` and `help`, over `a2amcp`
-  and `connect`.
+- `command`: `Load`, the set of a config file, over `a2amcp` and `connect`;
+  `kinds.go`, the config's kinds as a `Maker` that starts a program for each
+  agent, and `process_*.go`, how one is ended by system.
+- `cmd/a2a-mcp`: the command, `serve`, `version` and `help`, over `command`.
 - `docs/design.md`: why it has this shape.
 
 ## Conventions

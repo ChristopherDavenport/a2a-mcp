@@ -10,6 +10,8 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/ChristopherDavenport/agenttool"
 	"github.com/a2aproject/a2a-go/v2/a2a"
@@ -21,6 +23,8 @@ const (
 	toolSend   = "agent_send"
 	toolRead   = "agent_read"
 	toolCancel = "agent_cancel"
+	toolCreate = "agent_create"
+	toolClose  = "agent_close"
 )
 
 // The most files a message has, and the most bytes in them all, which fit as
@@ -50,6 +54,12 @@ type taskArgs struct {
 	Task  string `json:"task" desc:"The task's id, as a result gave it."`
 }
 
+type readArgs struct {
+	Agent string `json:"agent" desc:"The agent's name, as agents lists it."`
+	Task  string `json:"task" desc:"The task's id, as a result gave it."`
+	Wait  bool   `json:"wait,omitempty" desc:"Wait a while for the task to end or to ask something, and answer then. If it still works after that, read it again."`
+}
+
 func (a *sendArgs) UnmarshalJSON(b []byte) error {
 	type plain sendArgs
 	return known(b, (*plain)(a), "agent, input, files (each with name, media_type and data), context, task and refers_to")
@@ -58,6 +68,11 @@ func (a *sendArgs) UnmarshalJSON(b []byte) error {
 func (a *taskArgs) UnmarshalJSON(b []byte) error {
 	type plain taskArgs
 	return known(b, (*plain)(a), "agent and task")
+}
+
+func (a *readArgs) UnmarshalJSON(b []byte) error {
+	type plain readArgs
+	return known(b, (*plain)(a), "agent, task and wait")
 }
 
 // known decodes a tool's arguments, refusing one the tool does not have: one
@@ -76,34 +91,70 @@ func (a *Agents) tools() []agenttool.Tool {
 	reads := agenttool.WithAnnotations(agenttool.Annotations{ReadOnly: true, OpenWorld: true})
 	// Destructive is MCP's default for a tool that does not say.
 	acts := agenttool.WithAnnotations(agenttool.Annotations{Destructive: true, OpenWorld: true})
-	return []agenttool.Tool{
+	tools := []agenttool.Tool{
 		agenttool.New(toolAgents, "List the agents, with what each says it does.", a.list, reads),
 		agenttool.New(toolSend, "Send a message to an agent: new work, an answer to its question, or more for a task still working. "+
 			"Work that takes long goes on as a task.", a.send, acts),
 		agenttool.New(toolRead, "Show a task's state, what the agent says and what it made, also after it ended.", a.read, reads),
 		agenttool.New(toolCancel, "Ask an agent to cancel a task.", a.cancel, acts),
 	}
+	if a.opts.Maker != nil {
+		tools = append(tools, a.makingTools()...)
+	}
+	return tools
 }
 
 func (a *Agents) list(context.Context, agenttool.NoArgs) (agenttool.Result, error) {
+	busy := a.busy()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if len(a.agents) == 0 {
+	names := slices.AppendSeq(slices.Collect(maps.Keys(a.agents)), maps.Keys(a.made))
+	slices.Sort(names)
+	if len(names) == 0 {
 		return agenttool.Text("There are no agents."), nil
 	}
 	var p page
-	for _, name := range slices.Sorted(maps.Keys(a.agents)) {
-		p.note("agent " + strconv.Quote(name))
-		p.quote(cardText(a.agents[name].card))
+	var idle []string
+	for _, name := range slices.Compact(names) {
+		m, ag := a.made[name], a.agents[name]
+		if m != nil && m.unstarted() {
+			if idle = append(idle, name); len(idle) > maxUnstarted {
+				continue
+			}
+		}
+		if m == nil {
+			p.note("agent " + strconv.Quote(name))
+		} else {
+			p.note("agent " + strconv.Quote(name) + ", for " + strconv.Quote(m.entry.Spec.Description) + ": " + m.state(busy[name]))
+		}
+		if ag != nil {
+			p.quote(cardText(ag.card))
+		}
+	}
+	if len(idle) > maxUnstarted {
+		p.note(fmt.Sprintf("%d more of yours are not started; a message to one does that: %s", len(idle)-maxUnstarted, strings.Join(idle[maxUnstarted:], ", ")))
 	}
 	return p.result(false), nil
 }
 
-func (a *Agents) send(ctx context.Context, args sendArgs) (agenttool.Result, error) {
-	ag, err := a.agent(args.Agent)
-	if err != nil {
-		return agenttool.Result{}, err
+// busy are the made agents that say they are, asked with nothing locked.
+func (a *Agents) busy() map[string]bool {
+	asks := map[string]func() bool{}
+	a.mu.Lock()
+	for name, m := range a.made {
+		if m.m != nil && m.m.Busy != nil {
+			asks[name] = m.m.Busy
+		}
 	}
+	a.mu.Unlock()
+	busy := map[string]bool{}
+	for name, ask := range asks {
+		busy[name] = ask()
+	}
+	return busy
+}
+
+func (a *Agents) send(ctx context.Context, args sendArgs) (agenttool.Result, error) {
 	if args.Input == "" {
 		return agenttool.Result{}, errors.New("input is empty")
 	}
@@ -112,6 +163,13 @@ func (a *Agents) send(ctx context.Context, args sendArgs) (agenttool.Result, err
 	}
 	files, err := fileParts(args.Files)
 	if err != nil {
+		return agenttool.Result{}, err
+	}
+	ag, err := a.reach(ctx, args.Agent)
+	if err != nil {
+		return agenttool.Result{}, err
+	}
+	if err := ag.owns(args.Context, append(args.RefersTo, args.Task)...); err != nil {
 		return agenttool.Result{}, err
 	}
 	msg := a2a.NewMessage(a2a.MessageRoleUser, append([]*a2a.Part{a2a.NewTextPart(args.Input)}, files...)...)
@@ -188,13 +246,34 @@ func fileParts(files []fileArg) (parts []*a2a.Part, err error) {
 // begin sends msg, which answers the question asked when there is one, and
 // follows the task the agent names.
 func (ag *agent) begin(ctx context.Context, msg *a2a.Message, asked *a2a.TaskStatus) (agenttool.Result, error) {
+	free, err := ag.place(true)
+	if err != nil {
+		return agenttool.Result{}, err
+	}
+	fresh, chosen := msg.ContextID == "" && msg.TaskID == "", ""
+	if fresh && ag.newContext != nil {
+		chosen = ag.newContext()
+		msg.ContextID = chosen
+		ag.began(chosen, "")
+	}
 	f := newFollow(ag, asked)
-	f.about = firstLine(partsText(msg.Parts, "\n", nil))
+	f.free, f.about = free, firstLine(partsText(msg.Parts, "\n", nil))
+	if ag.preface != "" && fresh {
+		msg.Parts = slices.Insert(msg.Parts, 0, a2a.NewTextPart(ag.preface))
+	}
 	reply, err := f.open(ctx, sendRequest(ag.addressed(ctx, msg)))
 	switch {
 	case err != nil:
+		if !f.isDropped() {
+			free()
+			if chosen != "" {
+				ag.unbegun(chosen)
+			}
+		}
 		return ag.untaken(msg, err), nil
 	case reply != nil:
+		free()
+		ag.began(reply.ContextID, reply.TaskID)
 		return ag.took(replyResult(ag.name, msg.TaskID, reply), msg.TaskID, reply.ContextID), nil
 	}
 	return handBack(ctx, f), nil
@@ -260,7 +339,7 @@ func handBack(ctx context.Context, f *follow) agenttool.Result {
 	case f.isOver():
 		res = f.result()
 	case !takes:
-		res = agenttool.Text(head + "\nThe task has not ended. Read it with " + toolRead + ".")
+		res = agenttool.Text(head + "\nThe task has not ended. Read it with " + toolRead + "; wait: true has it answer at the end.")
 	case f.handed.Swap(true):
 		res = agenttool.Text(head + "\nSent. The answer comes with the task already running.")
 	default:
@@ -283,18 +362,47 @@ func (f *follow) head() string {
 	return s
 }
 
-func (a *Agents) read(ctx context.Context, args taskArgs) (agenttool.Result, error) {
-	ag, id, err := a.task(args)
+func (a *Agents) read(ctx context.Context, args readArgs) (agenttool.Result, error) {
+	ag, id, err := a.task(taskArgs{Agent: args.Agent, Task: args.Task})
 	if err != nil {
 		return agenttool.Result{}, err
 	}
-	known := ag.following(id) != nil
+	f := ag.following(id)
 	t, err := ag.get(ctx, id)
 	ag.learned(id, t, err)
 	if err != nil {
-		return ag.refused(id, known, "", "", err), nil
+		return ag.refused(id, f != nil, "", "", err), nil
 	}
-	return ag.words(taskResult(ag.name, t, nil, 0, nil), t.ID, t.ContextID), nil
+	if !args.Wait || rests(t.Status.State) && f == nil {
+		return ag.words(taskResult(ag.name, t, nil, 0, nil), t.ID, t.ContextID), nil
+	}
+	if f == nil {
+		f = ag.followTask(ctx, t, nil, &a2a.Message{})
+	}
+	return ag.atEnd(ctx, f, t)
+}
+
+// atEnd is the task of f read again once f is over, or after Options.Wait: with
+// what the agent said meanwhile, which a client that takes neither MCP tasks nor
+// events is told by nothing else. t is what was read of the task before.
+func (ag *agent) atEnd(ctx context.Context, f *follow, t *a2a.Task) (agenttool.Result, error) {
+	select {
+	case <-f.done:
+	case <-time.After(ag.set.opts.Wait):
+	case <-ctx.Done():
+		return agenttool.Result{}, errors.New("the call was cancelled while it waited; the task goes on")
+	}
+	f.mu.Lock()
+	said, left, lost := slices.Clone(f.said), f.left, f.lost
+	f.mu.Unlock()
+	if lost != "" {
+		return failure(line(ag.name, t.ID, "lost", t.ContextID) + "\n" + lost), nil
+	}
+	now, err := ag.get(ctx, t.ID)
+	if err != nil {
+		return ag.refused(t.ID, true, t.ContextID, "", err), nil
+	}
+	return ag.words(taskResult(ag.name, now, said, left, nil), now.ID, now.ContextID), nil
 }
 
 func (a *Agents) cancel(ctx context.Context, args taskArgs) (agenttool.Result, error) {
@@ -313,12 +421,15 @@ func (a *Agents) cancel(ctx context.Context, args taskArgs) (agenttool.Result, e
 }
 
 func (a *Agents) task(args taskArgs) (*agent, a2a.TaskID, error) {
+	if args.Task == "" {
+		return nil, "", errors.New("task is empty")
+	}
+	if err := checkIDs(args.Task); err != nil {
+		return nil, "", err
+	}
 	ag, err := a.agent(args.Agent)
 	if err != nil {
 		return nil, "", err
 	}
-	if args.Task == "" {
-		return nil, "", errors.New("task is empty")
-	}
-	return ag, a2a.TaskID(args.Task), checkIDs(args.Task)
+	return ag, a2a.TaskID(args.Task), ag.owns("", args.Task)
 }

@@ -22,9 +22,7 @@ func TestAgentsAreListedAndAddedWhileServing(t *testing.T) {
 	before := len(s.remote.Tools())
 
 	other := serve(t, serveOptions{})
-	if err := r.agents.Add("second", other.client(t), other.card); err != nil {
-		t.Fatal(err)
-	}
+	r.add("second", other.client(t), other.card)
 	if err := r.agents.Add("second", other.client(t), other.card); err == nil {
 		t.Error("a name was added twice")
 	}
@@ -261,10 +259,8 @@ func TestAWorkingTaskIsFollowedAfterARestartOfOurSide(t *testing.T) {
 	})
 
 	// Another set, as after a restart, follows nothing.
-	again := &rig{t: t, agents: a2amcp.New(a2amcp.Options{}), agent: r.agent}
-	if err := again.agents.Add("fake", r.agent.client(t), r.agent.card); err != nil {
-		t.Fatal(err)
-	}
+	again := &rig{t: t, agents: newSet(a2amcp.Options{}), agent: r.agent}
+	again.add("fake", r.agent.client(t), r.agent.card)
 	s2 := again.connect()
 	followed := s2.send("right", fmt.Sprintf(`"task":%q`, task))
 	want(t, ended(t, followed), task, "completed", "  | steered: right")
@@ -728,7 +724,7 @@ func TestReadAndCancelRefuseWhatTheyDoNotHave(t *testing.T) {
 	r := newRig(t, a2amcp.Options{}, serveOptions{})
 	s := r.connect()
 	for _, tool := range []string{"agent_read", "agent_cancel"} {
-		want(t, text(s.call(tool, `{"agent":"fake","task":"t","context":"c"}`)), `unknown field "context"`, "agent and task")
+		want(t, text(s.call(tool, `{"agent":"fake","task":"t","context":"c"}`)), `unknown field "context"`, "the arguments are agent")
 	}
 }
 

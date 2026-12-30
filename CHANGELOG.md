@@ -5,6 +5,19 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Added: agents a client makes: with `Options.Maker` a set has the tools `agent_create` and `agent_close`. The harness starts and ends an agent (`Maker`, `Made`); names, contexts and tasks of the caller's, limits and the close are the package's. Without a `Maker` the tools are as before.
+- Added: `Options.Keep` and `Agents.Restore`: a harness keeps the agents its caller made and gives them back after a restart, without their tasks of before. `Agents.Close` ends every agent made.
+- Added: `Entry.Given`: an agent that the harness gives its caller through `Agents.Restore`, and that the caller did not make. The list says so, it does not count against `Options.MaxMade`, and `agent_close` refuses it.
+- Added: `Limit` and `Options.Limits`: how many messages are worked on at once, in one set or several. A task that waits for its caller is not counted.
+- Added: `kinds` in the command's config: programs of this machine that `agent_create` starts, one for each agent, with a port, a token and a directory of its own; `max_agents`, `max_working` and `state_dir` beside it. A config needs `agents` or `kinds`.
+- Added: `wait` of `agent_read`: the answer comes when the task ends or asks something, or after `Options.Wait`, for a client that takes no MCP tasks.
+- Added: every event names the MCP task it belongs to, in `_meta` under `io.modelcontextprotocol/related-task`.
+- Changed: `Options.PollInterval` also sets how often the events are polled, which was every second. Unset it still is.
+- Added: the package `command`: `Load` makes the set of the command's config file for a Go harness, with the harness's own `Options`, so that it can approve for the agents of its `kinds`.
+- Fixed: a task looked for again whose agent came back between a read that failed and the subscribe stayed "not read yet" for as long as the agent's stream was silent. It is read first.
+
 ## v0.0.5 - 2026-12-29
 
 - Dependencies: agenttool, agenttool/mcpclient and agenttool/mcpserver

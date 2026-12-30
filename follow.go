@@ -66,6 +66,9 @@ type follow struct {
 	created, updated time.Time
 	// own is the part of the follow's ID that no other follow has.
 	own string
+	// free gives up the place of the message in what is being worked on, nil
+	// where it took none.
+	free func()
 	// dropped is set when the call that began the work was cancelled before
 	// it had an answer: the work is only to be cancelled.
 	dropped bool
@@ -171,7 +174,8 @@ func (f *follow) drop(ag *agent, first <-chan opened) {
 // is forgotten, until the returned function is called.
 func (f *follow) live(call context.Context) (unhook func() bool) {
 	f.ctx, f.stop = context.WithCancel(context.WithoutCancel(call))
-	return context.AfterFunc(f.agent.alive, func() { f.lose(lostForgotten) })
+	alive := f.agent.alive
+	return context.AfterFunc(alive, func() { f.lose(context.Cause(alive).Error()) })
 }
 
 // track takes the first thing known of the task, before anything else is.
@@ -192,12 +196,16 @@ func (f *follow) track(ev a2a.Event) {
 // on, asked being a question it may still show and msg what was sent to it. With
 // none asked, a follow of the task there already is told t and returned.
 func (ag *agent) followTask(ctx context.Context, t *a2a.Task, asked *a2a.TaskStatus, msg *a2a.Message) *follow {
+	// The work goes on already: there is no asking for a place.
+	free, _ := ag.place(false)
 	f := newFollow(ag, asked)
+	f.free = free
 	f.task.ID, f.about = t.ID, firstLine(partsText(msg.Parts, "\n", nil))
 	unhook := f.live(ctx)
 	if running := f.register(asked == nil); running != f {
 		unhook()
 		f.stop()
+		free()
 		running.observe(t)
 		return running
 	}
@@ -232,6 +240,7 @@ func (f *follow) run(ctx context.Context, ag *agent, req *a2a.SendMessageRequest
 				return
 			}
 			named = true
+			ag.began(info.ContextID, info.TaskID)
 			f.track(ev)
 			first <- opened{}
 		} else if err != nil || f.absorb(ev) {
@@ -272,7 +281,9 @@ func (f *follow) follow(ctx context.Context, ag *agent) {
 			f.lose(fmt.Sprintf(lostContact, ag.set.opts.LostAfter))
 			return
 		}
-		if ag.streams() && !f.resting() {
+		// Only after a read: of an agent back since, a stream without a snapshot
+		// would be followed with nothing known of the task.
+		if err == nil && ag.streams() && !f.resting() {
 			for ev, err := range ag.client.SubscribeToTask(ctx, &a2a.SubscribeToTaskRequest{ID: id}) {
 				if err != nil {
 					break
@@ -318,8 +329,20 @@ func (f *follow) resting() bool {
 // restsLocked reports whether the task has ended, or waits for something
 // this follow's message did not answer.
 func (f *follow) restsLocked() bool {
-	s := f.task.Status.State
-	return f.asked == nil && (s.Terminal() || s == a2a.TaskStateInputRequired || s == a2a.TaskStateAuthRequired)
+	return f.asked == nil && rests(f.task.Status.State)
+}
+
+// rests reports a state in which a task has ended or waits.
+func rests(s a2a.TaskState) bool {
+	return s.Terminal() || s == a2a.TaskStateInputRequired || s == a2a.TaskStateAuthRequired
+}
+
+// isDropped reports whether the call that began the work was given up, whose task
+// is still to be cancelled.
+func (f *follow) isDropped() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.dropped
 }
 
 // question is the question the follow rests on, nil when it rests on none.
@@ -617,9 +640,18 @@ func (f *follow) finish(why string) {
 		delete(f.agent.follows, f.task.ID)
 	}
 	set.mu.Unlock()
+	if f.free != nil {
+		f.free()
+		f.free = nil
+	}
 	f.agent = f.agent.bare()
 	close(f.done)
 	f.stop()
+}
+
+// stands says that the task is as it was: an answer to it did not get through.
+func (f *follow) stands() bool {
+	return f.lost == lostUnanswered || f.lost == lostRefused || f.lost == lostUnsent
 }
 
 // result is the call's result once the follow is over.
@@ -627,9 +659,7 @@ func (f *follow) result() agenttool.Result {
 	s := f.task.Status.State
 	if f.lost != "" {
 		state := "lost"
-		switch f.lost {
-		case lostUnanswered, lostRefused, lostUnsent:
-			// An answer that did not get through leaves the task as it was.
+		if f.stands() {
 			state = stateWord(s)
 		}
 		return failure(line(f.agent.name, f.task.ID, state, f.task.ContextID) + "\n" + f.lost)
@@ -682,10 +712,14 @@ func SplitTaskID(id string) (agent, task string, ok bool) {
 func (a *Agents) find(ctx context.Context, id string) (agenttool.Task, error) {
 	name, task, ok := SplitTaskID(id)
 	ag, err := a.agent(name)
-	if !ok || err != nil {
+	// A task of an agent the caller made does not outlive the agent, whose name
+	// may be another's by now.
+	if !ok || err != nil || ag.owns("", task) != nil {
 		return nil, agenttool.ErrTaskLost
 	}
+	free, _ := ag.place(false)
 	f := newFollow(ag, nil)
+	f.free = free
 	f.task.ID = a2a.TaskID(task)
 	// The client has this MCP task, so a send that joins it gives no other.
 	f.handed.Store(true)
@@ -693,6 +727,7 @@ func (a *Agents) find(ctx context.Context, id string) (agenttool.Task, error) {
 	if running := f.register(true); running != f {
 		unhook()
 		f.stop()
+		free()
 		return running, nil
 	}
 	rctx, cancel := context.WithTimeout(ctx, readTimeout)

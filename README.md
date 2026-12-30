@@ -1,8 +1,9 @@
 # a2a-mcp
 
 Use [A2A](https://a2a-protocol.org) agents from any MCP client. It is an
-ordinary MCP server with four tools, each of which takes the agent's name.
-Agents that speak A2A 1.0 or 0.3 work.
+ordinary MCP server with four tools, each of which takes the agent's name, and
+two more where a client may make agents of its own. Agents that speak A2A 1.0 or
+0.3 work.
 
 Status: before v1.0.0; the API may change.
 
@@ -12,15 +13,17 @@ Status: before v1.0.0; the API may change.
 | --- | --- |
 | `agents` | Lists the agents, with each card's description and skills. |
 | `agent_send` | `agent`, `input`, and optionally `files`, `context`, `task`, `refers_to`: new work, the answer to a task's question, or more for a task still working. |
-| `agent_read` | `agent`, `task`: the task's state, what the agent says and what it made, also after it ended. |
+| `agent_read` | `agent`, `task`, and optionally `wait`: the task's state, what the agent says and what it made, also after it ended. With `wait` it answers when the task ends or asks something, or after a while (`Options.Wait`). |
 | `agent_cancel` | `agent`, `task`: asks the agent to cancel the task. |
+| `agent_create` | `name`, `description`, and what the server takes beside them: makes an agent. Only where there is something to make one with (below). |
+| `agent_close` | `name`, and optionally `drop_work`: ends an agent that `agent_create` made. |
 
 Work that goes on is an MCP task (`io.modelcontextprotocol/tasks`, protocol
 2026-07-28). The `agent_send` returns at once with the task's ids, and the MCP task
 ends when the A2A task ends or waits for something, with the answer or the
-question. A client that takes no MCP tasks gets the ids and uses `agent_read`. A
-call cancelled before the agent named a task has the task cancelled, if the
-agent names it soon after.
+question. A client that takes no MCP tasks, such as Claude Code 2.1, gets the ids
+and uses `agent_read` with `wait`. A call cancelled before the agent named a task has
+the task cancelled, if the agent names it soon after.
 
 `files` is a list of `{"name", "media_type", "data"}`, with `data` as base64:
 at most 10 files and 8 MiB in all, which as base64 fits the 16 MiB the MCP Go
@@ -41,12 +44,31 @@ which is before the next message or artifact, or after a second. The answer an
 agent ends with is so in the result alone. A result holds the last 50 messages,
 and says how many it leaves out.
 
+Each event names in `_meta`, under `io.modelcontextprotocol/related-task`, the MCP
+task it belongs to.
+
 A result says so when agentturn marks a task that completed as stopped short, or
 its answer as cut at its model's output limit. It is an error when there was no
 answer.
 
 One server is one caller: everyone on its connections shares its tasks and
 events. Give each caller a server of its own.
+
+## Agents a client makes
+
+With `agent_create` a client's model makes an agent for some work, sends to it as
+to any other, and ends it with `agent_close`. The command has the two tools when
+its config has `kinds`, and a Go harness when it loads such a config or gives a
+`Maker`; otherwise neither is there.
+
+- A made agent runs nothing until it is sent something, and sees only what it is
+  sent. `agents` lists it with what it is for, whether it works, and its contexts.
+- One that is working is not closed: its task is waited for or cancelled first, or
+  the close says `drop_work`, which cancels it. An agent that was configured is
+  never closed.
+- A name closed is free again. An agent made under it is another one: contexts and
+  tasks of the old one are refused.
+- Every made agent ends with the server.
 
 ## The command
 
@@ -89,9 +111,82 @@ or password. With a token it is https, or http to `localhost` or a loopback
 address; without one it may be http to any host, and the messages then cross
 the network in the clear. A card may hold 1 MiB.
 
+### Kinds: agents started here
+
+`kinds` are what `agent_create` may start: each a program that serves one agent
+over A2A on this machine.
+
+```json
+{
+  "kinds": {
+    "coder": {
+      "description": "A coding agent for one directory.",
+      "command": ["dax", "serve", "--a2a", "--listen", "127.0.0.1:{port}", "--sessions", "{state}/sessions"],
+      "url": "http://127.0.0.1:{port}",
+      "token_env": "DAX_SERVE_A2A_TOKEN",
+      "dirs": ["/home/me/src"],
+      "start_seconds": 60
+    }
+  },
+  "state_dir": "/home/me/.local/state/a2a-mcp",
+  "max_agents": 8,
+  "max_working": 8
+}
+```
+
+| Field | What it is |
+| --- | --- |
+| `description` | What a model is told the kind is for. |
+| `command` | The program and its arguments, run by no shell. In the arguments `{port}` is a free port, `{state}` a directory of the agent's own, `{workdir}` where it works and `{name}` its name. |
+| `url` | Where the program serves its card: loopback, with `{port}` as the port. |
+| `token_env` | The variable the program finds its token in: a new random one for each agent, 52 characters. It is required: without a token any process of this machine could talk to the agent. |
+| `dirs` | Absolute directories an agent may work in or under. The first is the default. Left out, it is the directory the command was started in. |
+| `start_seconds` | How long the program may take until its card can be read; 60 when left out. |
+
+`max_agents` bounds the agents made and not closed, and `max_working` the messages
+being worked on, at configured agents too; both are 8 when left out. `max_working`
+bounds nothing in a config without `kinds` that does not name it.
+
+A model picks the kind, the name, the instructions and the `workdir`, and nothing
+else: which program runs is the config's. A `workdir` is followed through its links
+and refused outside `dirs`. That bounds where an agent starts, not what it can
+reach: the program runs as you, and keeping it to its directory is its own to do.
+An agent at work in `dirs` could put a link in the place of a directory between that
+check and the start of the next program.
+What it can do is up to its own flags and config. **Nobody approves anything
+here**, so a kind has to be allowed what its work needs, or its task ends saying
+that it waits.
+
+The program gets the command's environment without the tokens of the configured
+agents, and its own token there and nowhere else: not in its arguments, which every
+user of the machine can list, and taken out of its log and of what an error
+repeats. The `instructions` of `agent_create` go before the first message of each
+context, since A2A has no place for them.
+
+An agent ends when it is closed or the command ends: its process group gets SIGTERM
+and, 10 seconds later, SIGKILL. When the command itself is killed, Linux sends the
+programs SIGTERM; on macOS and the BSDs nothing ends them, and they are left running.
+On Windows a program is killed at once, and what it started is left. An agent made
+before a restart is not found again.
+
+**`{state}` is kept** when an agent ends, so that what it did can be looked up. It
+is `DATE-NAME-NUMBER` in `state_dir`; `agent_close` names it. It holds `log`, what
+the program wrote, and whatever the program puts there. One whose start failed is
+kept too, for its log. Nothing removes them and nothing bounds their size: delete
+those you do not need, while no agent of theirs runs. Without `state_dir` there is
+no log and nothing is kept, and a command cannot have `{state}`. For those of more
+than 30 days ago:
+
+```sh
+find ~/.local/state/a2a-mcp -mindepth 1 -maxdepth 1 -type d -mtime +30 -exec rm -r {} +
+```
+
+### Starting it
+
 The command does not start while the card of any agent cannot be read:
 serving without that agent would tell a client that asks for one of its tasks
-that the task is lost.
+that the task is lost. Nor does it start with a kind whose program or directory is
+not there.
 
 An entry for it, as [dax](https://github.com/ChristopherDavenport/dax) writes
 one:
@@ -137,13 +232,63 @@ if err := server.Run(ctx, &mcp.StdioTransport{}); err != nil {
 
 `Add` and `Forget` work while the server runs, and the tools do not change.
 
+### From the command's config
+
+Package `command` makes the same set from the same file, so that a harness adds what
+no file holds: who approves, what is kept, a limit shared with other sets.
+
+```go
+agents, err := command.Load(ctx, "agents.json", a2amcp.Options{Approve: approve}) // approve is yours
+if err != nil {
+	log.Fatal(err)
+}
+defer agents.Close(context.Background()) // ends the programs
+```
+
+Once `ctx` ends no program is started; those that run end with `Close`. The file's
+`max_agents` goes before `Options.MaxMade`, its `max_working` is one more of
+`Options.Limits`, and a file with `kinds` is refused beside a `Maker`.
+
+### Making agents
+
+A harness that can start agents of its own way gives a `Maker`, and its model gets `agent_create`
+and `agent_close`:
+
+```go
+agents := a2amcp.New(a2amcp.Options{
+	Maker:  maker,                                                    // yours
+	Keep:   func(ctx context.Context, e a2amcp.Entry) error { ... },  // yours
+	Limits: []*a2amcp.Limit{a2amcp.NewLimit(8, "max_working")},
+})
+```
+
+`Make` starts one agent and returns its client and card, with `End` to end it. The
+names, which contexts and tasks are the caller's, the limits and the close are this
+package's. `Arguments` says what `agent_create` takes: `instructions`, `workdir` and
+`kind`, and any of the harness's own. Whether a caller may make an
+agent is the harness's to decide, before it passes the call on.
+
+- `Keep` is told of each agent made, before it can be sent to, and of each closed.
+  `Restore` gives them back after a restart, each made again at its first message.
+  Its contexts can be gone on with. Its tasks of before cannot be read, cancelled or
+  followed here, and a call that names one is told so.
+  One that cannot be made again is replaced by an `agent_create` of its name, which goes on with its contexts.
+- A restored entry with `Given` is an agent the harness gives its caller, one of
+  another's say. The list says it was given, it takes none of the `MaxMade` places,
+  and the caller cannot close or replace it.
+- A `Limit` may be given to several sets, and bounds them together. A task that
+  waits for its caller is not counted.
+- `Agents.Close` ends every made agent, for a caller that is done. Call it before
+  the program ends.
+
 ## Approvals and sign-ins
 
 No model can answer an approval or a sign-in, and nothing of one goes through
 MCP. To a model, and to any MCP client, the task only waits or works: what is
 wanted is in no result, and `agent_send` refuses a message to a task that waits.
 
-A Go harness that embeds the package can decide approvals:
+A Go harness that embeds the package can decide approvals, for the agents of the
+command's config too (package `command`):
 
 ```go
 agents := a2amcp.New(a2amcp.Options{
@@ -202,7 +347,7 @@ for asked about anew, and work that has ended or asks a question is given as
 `agent_read` shows it. Add the agents under the same names before the client asks.
 An id is unknown when its agent is not added, or no longer knows the task. An
 agent that cannot be reached is not one that lost the task: it is looked for
-until `Options.LostAfter`. The id of an earlier stretch of a task, before a
+until `Options.LostAfter`. A task of an agent the caller made is not found again. The id of an earlier stretch of a task, before a
 question was answered, shows the work as it is now. An agent that works on an
 answer without saying so in the task's status still shows the question, and is
 found waiting on it. Without the id, `agent_read` shows the task.
@@ -212,4 +357,5 @@ found waiting on it. Without the id, `agent_read` shows the task.
 
 - A file in a message by its URL. Files in an answer come back as MCP content.
 - Giving an approval from the command, or over MCP.
+- An agent the command made, after a restart of it.
 - Push notifications.
