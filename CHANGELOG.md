@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.8 - 2026-12-31
 
 - Fixed: an answer of an agent that was made before a question and arrived after the stream had brought the question no longer puts "working" over it. The question to the person was withdrawn and, where the stream stayed open, nothing brought it back, so the task waited for ever. An answer to a request (a read, a cancel, a message or a decision) is now dropped when what is known of the task changed since the request began, unless it says that the task has ended.
 
