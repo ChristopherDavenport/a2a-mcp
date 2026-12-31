@@ -7,6 +7,7 @@ package a2amcp_test
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -73,13 +74,21 @@ func TestTheToolsThatOnlyReadAreSafeToRunAgain(t *testing.T) {
 	}
 }
 
-// A model told that the answer follows is told not to wait for it too.
+// A call that is handed back says so in a line of its own. A client may read
+// that line, whole, to draw a call that runs on (dax does): rewording it, or
+// putting anything else on it, breaks such a client. What a model is told beside
+// it goes on other lines: that it is not to wait for the answer.
 func TestAnAnswerThatFollowsIsNotToBeWaitedFor(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, a2amcp.Options{}, serveOptions{})
 	s := r.connect()
 	res := s.send("slow one", "")
-	want(t, text(res), "The answer follows by itself when the task ends or waits; do not wait for it with agent_read.")
+	lines := strings.Split(text(res), "\n")
+	for _, line := range []string{"The answer follows when the task ends or waits.", "It comes by itself: do not wait for it with agent_read."} {
+		if !slices.Contains(lines, line) {
+			t.Errorf("no line %q in %q", line, lines)
+		}
+	}
 	schema, err := json.Marshal(s.tool("agent_read").Parameters())
 	if err != nil {
 		t.Fatal(err)
