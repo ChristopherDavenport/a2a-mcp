@@ -25,6 +25,11 @@ question. A client that takes no MCP tasks, such as Claude Code 2.1, gets the id
 and uses `agent_read` with `wait`. A call cancelled before the agent named a task has
 the task cancelled, if the agent names it soon after.
 
+The result of a call that hands back its MCP task has the line
+`The answer follows when the task ends or waits.` That line is stable: a client
+may read it, whole, to draw a call that runs on. What else the result says to a
+model may change.
+
 `files` is a list of `{"name", "media_type", "data"}`, with `data` as base64:
 at most 10 files and 8 MiB in all, which as base64 fits the 16 MiB the MCP Go
 SDK takes of one message. Each goes to the agent after the text, whatever the

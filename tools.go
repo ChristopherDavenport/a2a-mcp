@@ -345,7 +345,8 @@ func handBack(ctx context.Context, f *follow) agenttool.Result {
 	case f.handed.Swap(true):
 		res = agenttool.Text(head + "\nSent. The answer comes with the task already running.")
 	default:
-		res = agenttool.Text(head + "\nThe answer follows by itself when the task ends or waits; do not wait for it with " + toolRead + ".")
+		// The first of the two lines is stable: clients read it.
+		res = agenttool.Text(head + "\nThe answer follows when the task ends or waits.\nIt comes by itself: do not wait for it with " + toolRead + ".")
 		res.Task = f
 	}
 	task, contextID := f.ids()

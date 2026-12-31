@@ -9,7 +9,7 @@ versions may break the API.
 
 - Fixed: `agent_create` and `agent_close` are barriers for a client that reads it (agenttool's `mcpclient`): in one batch of calls, an `agent_send` after the create no longer runs beside it and finds no agent.
 - Fixed: `agents` and `agent_read` claim that a call may be run again, so one cut off is run again and not left as "outcome unknown".
-- Changed: a send whose answer follows says not to wait for it with `agent_read`, and `wait` says the same: a model waited, got the answer, and got it again when it followed.
+- Changed: a send whose answer follows says, on a line of its own, not to wait for it with `agent_read`, and `wait` says the same: a model waited, got the answer, and got it again when it followed. The line `The answer follows when the task ends or waits.` is as before and stays: a client may read it.
 
 ## v0.0.6 - 2026-12-30
 
