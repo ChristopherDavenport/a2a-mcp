@@ -83,11 +83,14 @@ func (a *Agents) makingTools() []agenttool.Tool {
 	// tool.
 	schema, _ := json.Marshal(map[string]any{"type": "object", "properties": properties, "required": required})
 	says := func(own, more string) string { return strings.TrimSpace(own + " " + more) }
+	// Each is a barrier: a model makes an agent and sends it work, or reads it and
+	// closes it, in one response, whose calls otherwise run side by side. MCP has no
+	// field for it; agenttool's client reads it from the tool's _meta.
 	return []agenttool.Tool{
 		agenttool.NewFunc(toolCreate, says(createSays, takes.Create), schema, a.createTool,
-			agenttool.WithAnnotations(agenttool.Annotations{OpenWorld: true})),
+			agenttool.WithAnnotations(agenttool.Annotations{OpenWorld: true}), agenttool.WithBarrier()),
 		agenttool.New(toolClose, says(closeSays, takes.Close), a.closeTool,
-			agenttool.WithAnnotations(agenttool.Annotations{Destructive: true, OpenWorld: true})),
+			agenttool.WithAnnotations(agenttool.Annotations{Destructive: true, OpenWorld: true}), agenttool.WithBarrier()),
 	}
 }
 

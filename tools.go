@@ -57,7 +57,7 @@ type taskArgs struct {
 type readArgs struct {
 	Agent string `json:"agent" desc:"The agent's name, as agents lists it."`
 	Task  string `json:"task" desc:"The task's id, as a result gave it."`
-	Wait  bool   `json:"wait,omitempty" desc:"Wait a while for the task to end or to ask something, and answer then. If it still works after that, read it again."`
+	Wait  bool   `json:"wait,omitempty" desc:"Wait a while for the task to end or to ask something, and answer then. If it still works after that, read it again. Not for an answer that follows by itself."`
 }
 
 func (a *sendArgs) UnmarshalJSON(b []byte) error {
@@ -91,11 +91,13 @@ func (a *Agents) tools() []agenttool.Tool {
 	reads := agenttool.WithAnnotations(agenttool.Annotations{ReadOnly: true, OpenWorld: true})
 	// Destructive is MCP's default for a tool that does not say.
 	acts := agenttool.WithAnnotations(agenttool.Annotations{Destructive: true, OpenWorld: true})
+	// A call that only reads is run again when its harness was cut off.
+	again := agenttool.WithReplay(func(context.Context, json.RawMessage) agenttool.Replay { return agenttool.ReplaySafe })
 	tools := []agenttool.Tool{
-		agenttool.New(toolAgents, "List the agents, with what each says it does.", a.list, reads),
+		agenttool.New(toolAgents, "List the agents, with what each says it does.", a.list, reads, again),
 		agenttool.New(toolSend, "Send a message to an agent: new work, an answer to its question, or more for a task still working. "+
 			"Work that takes long goes on as a task.", a.send, acts),
-		agenttool.New(toolRead, "Show a task's state, what the agent says and what it made, also after it ended.", a.read, reads),
+		agenttool.New(toolRead, "Show a task's state, what the agent says and what it made, also after it ended.", a.read, reads, again),
 		agenttool.New(toolCancel, "Ask an agent to cancel a task.", a.cancel, acts),
 	}
 	if a.opts.Maker != nil {
@@ -343,7 +345,7 @@ func handBack(ctx context.Context, f *follow) agenttool.Result {
 	case f.handed.Swap(true):
 		res = agenttool.Text(head + "\nSent. The answer comes with the task already running.")
 	default:
-		res = agenttool.Text(head + "\nThe answer follows when the task ends or waits.")
+		res = agenttool.Text(head + "\nThe answer follows by itself when the task ends or waits; do not wait for it with " + toolRead + ".")
 		res.Task = f
 	}
 	task, contextID := f.ids()
