@@ -18,6 +18,22 @@ import (
 // The tests' agents answer at once.
 func init() { firstPoll, maxPoll = 10*time.Millisecond, 50*time.Millisecond }
 
+// Woken reports that the follow of a task was told to read again and has not
+// yet: its stream is open.
+func (a *Agents) Woken(name, task string) bool {
+	ag, err := a.agent(name)
+	if err != nil {
+		return false
+	}
+	f := ag.following(a2a.TaskID(task))
+	return f != nil && len(f.wake) == 1
+}
+
+// Find is what the server does with the id of an MCP task it does not serve.
+func (a *Agents) Find(ctx context.Context, id string) (agenttool.Task, error) {
+	return a.find(ctx, id)
+}
+
 // TellAfter sets how long a task must go on after an artifact is whole.
 func (a *Agents) TellAfter(d time.Duration) { a.tellAfter = d }
 
@@ -54,6 +70,93 @@ func TestAnOlderReadingDoesNotUndoARest(t *testing.T) {
 		if !f.absorb(&a2a.Task{ID: "t", Status: a2a.TaskStatus{State: a2a.TaskStateWorking}}) || f.task.Status.State != state {
 			t.Errorf("%s became %s", state, f.task.Status.State)
 		}
+	}
+}
+
+// An answer made before what is known of a task changed is dropped, and has the
+// follow read again. One that says the task has ended is older than nothing, and
+// a message is something said whenever it comes.
+func TestWhatAnOlderAnswerMayStillSay(t *testing.T) {
+	set := New(Options{})
+	// A message is an event too, which the server has the kinds of.
+	if _, err := set.Server(); err != nil {
+		t.Fatal(err)
+	}
+	task := func(state a2a.TaskState, artifacts ...*a2a.Artifact) *a2a.Task {
+		return &a2a.Task{ID: "t", Status: a2a.TaskStatus{State: state}, Artifacts: artifacts}
+	}
+	draft := func(text string) *a2a.Artifact {
+		return &a2a.Artifact{ID: "a", Parts: a2a.ContentParts{a2a.NewTextPart(text)}}
+	}
+	waits := task(a2a.TaskStateInputRequired)
+	// known is a follow that knows of its task that it works.
+	known := func() *follow {
+		f := newFollow(&agent{set: set, alive: context.Background()}, nil)
+		f.live(context.Background())
+		f.absorb(task(a2a.TaskStateWorking, draft("one")))
+		return f
+	}
+
+	for name, c := range map[string]struct {
+		since   a2a.Event
+		dropped bool
+	}{
+		"nothing":                  {nil, false},
+		"the same task":            {task(a2a.TaskStateWorking, draft("one")), false},
+		"the same status":          {&a2a.TaskStatusUpdateEvent{TaskID: "t", Status: a2a.TaskStatus{State: a2a.TaskStateWorking}}, false},
+		"another status":           {&a2a.TaskStatusUpdateEvent{TaskID: "t", Status: a2a.TaskStatus{State: a2a.TaskStateWorking, Message: a2a.NewMessage(a2a.MessageRoleAgent, a2a.NewTextPart("half way"))}}, true},
+		"another artifact":         {task(a2a.TaskStateWorking, draft("two")), true},
+		"a piece of an artifact":   {&a2a.TaskArtifactUpdateEvent{TaskID: "t", Append: true, Artifact: draft(" more")}, true},
+		"something the agent said": {a2a.NewMessage(a2a.MessageRoleAgent, a2a.NewTextPart("noted")), true},
+	} {
+		f := known()
+		mark := set.begun()
+		if c.since != nil {
+			f.absorb(c.since)
+		}
+		rests := f.takeAnswer(mark, waits)
+		if dropped := f.task.Status.State != a2a.TaskStateInputRequired; dropped != c.dropped || rests == c.dropped || len(f.wake) == 1 != c.dropped {
+			t.Errorf("%s: rests %t, the task %s, %d to wake", name, rests, f.task.Status.State, len(f.wake))
+		}
+	}
+
+	// What another follow came to know is nothing to this one.
+	f := known()
+	mark := set.begun()
+	known()
+	if !f.takeAnswer(mark, waits) {
+		t.Errorf("another follow's: the task %s", f.task.Status.State)
+	}
+
+	for _, state := range []a2a.TaskState{a2a.TaskStateCompleted, a2a.TaskStateFailed, a2a.TaskStateCanceled, a2a.TaskStateRejected} {
+		mark := set.begun()
+		f := known()
+		if rests := f.takeAnswer(mark, task(state)); !rests || f.task.Status.State != state {
+			t.Errorf("%s: rests %t, the task %s", state, rests, f.task.Status.State)
+		}
+	}
+
+	mark = set.begun()
+	f = known()
+	f.takeAnswer(mark, a2a.NewMessage(a2a.MessageRoleAgent, a2a.NewTextPart("noted")))
+	if len(f.said) != 1 {
+		t.Errorf("a message: said %v", f.said)
+	}
+}
+
+// A follow that is there already takes what followTask is told only as it takes
+// any answer.
+func TestAnOlderAnswerDoesNotReachARunningFollow(t *testing.T) {
+	ag := &agent{set: New(Options{}), alive: context.Background(), follows: map[a2a.TaskID]*follow{}}
+	running := newFollow(ag, nil)
+	running.live(context.Background())
+	running.task.ID = "t"
+	running.register(false)
+	mark := ag.set.begun()
+	running.absorb(&a2a.Task{ID: "t", Status: a2a.TaskStatus{State: a2a.TaskStateWorking}})
+	got := ag.followTask(context.Background(), mark, &a2a.Task{ID: "t", Status: a2a.TaskStatus{State: a2a.TaskStateInputRequired}}, nil, &a2a.Message{})
+	if got != running || got.isOver() || got.task.Status.State != a2a.TaskStateWorking {
+		t.Errorf("the running follow %t, over %t, the task %s", got == running, got.isOver(), got.task.Status.State)
 	}
 }
 

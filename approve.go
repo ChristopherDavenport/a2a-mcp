@@ -130,11 +130,12 @@ func (f *follow) send(ag *agent, asked *a2a.TaskStatus, msg *a2a.Message) {
 	opts := ag.set.opts
 	began, pause := time.Now(), firstPoll
 	for f.shows(asked) {
+		mark := ag.set.begun()
 		sctx, cancel := context.WithTimeout(f.ctx, opts.Wait)
 		res, err := ag.client.SendMessage(sctx, sendRequest(msg))
 		cancel()
 		if err == nil {
-			f.absorb(res)
+			f.takeAnswer(mark, res)
 			f.await(asked, opts.Wait)
 			break
 		}
@@ -146,8 +147,9 @@ func (f *follow) send(ag *agent, asked *a2a.TaskStatus, msg *a2a.Message) {
 		// It may have arrived, or the task have moved on: look before
 		// sending again.
 		rctx, cancel := context.WithTimeout(f.ctx, readTimeout)
+		mark = ag.set.begun()
 		if t, err := ag.get(rctx, msg.TaskID); err == nil {
-			f.absorb(t)
+			f.takeAnswer(mark, t)
 		}
 		cancel()
 		switch {
@@ -157,8 +159,5 @@ func (f *follow) send(ag *agent, asked *a2a.TaskStatus, msg *a2a.Message) {
 			f.giveUp(asked, lostUnsent)
 		}
 	}
-	select {
-	case f.wake <- struct{}{}:
-	default:
-	}
+	f.wakeUp()
 }
