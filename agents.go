@@ -173,7 +173,13 @@ type Agents struct {
 	events map[string]*mcpserver.EventType
 	// polled is set once a poll has given this client an artifact event.
 	polled atomic.Bool
+	// applied counts the changes to what the follows know of their tasks, which
+	// tells an answer to a request whether there was one since it began.
+	applied atomic.Uint64
 }
+
+// begun is the mark of a request about a task as it begins, for its answer.
+func (a *Agents) begun() uint64 { return a.applied.Load() }
 
 // agent is one agent as added. A name used again after Forget is a new
 // one, which knows none of the old one's tasks.
@@ -378,8 +384,9 @@ func (ag *agent) get(ctx context.Context, id a2a.TaskID) (*a2a.Task, error) {
 
 // cancel asks the agent to cancel a task, and tells its follow the answer.
 func (ag *agent) cancel(ctx context.Context, id a2a.TaskID) (*a2a.Task, error) {
+	mark := ag.set.begun()
 	t, err := checked(ag.client.CancelTask(ctx, &a2a.CancelTaskRequest{ID: id}))
-	ag.learned(id, t, err)
+	ag.learned(mark, id, t, err)
 	return t, err
 }
 
@@ -392,14 +399,14 @@ func checked(t *a2a.Task, err error) (*a2a.Task, error) {
 }
 
 // learned tells the follow of task id, when one runs, what a call about the
-// task found.
-func (ag *agent) learned(id a2a.TaskID, t *a2a.Task, err error) {
+// task, begun at mark, found.
+func (ag *agent) learned(mark uint64, id a2a.TaskID, t *a2a.Task, err error) {
 	switch f := ag.following(id); {
 	case f == nil:
 	case errors.Is(err, a2a.ErrTaskNotFound):
 		f.lose(lostUnknown)
 	case err == nil:
-		f.observe(t)
+		f.observe(mark, t)
 	}
 }
 

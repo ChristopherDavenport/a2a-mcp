@@ -185,8 +185,9 @@ func (a *Agents) send(ctx context.Context, args sendArgs) (agenttool.Result, err
 
 	// A message to a task: what the task is decides what may be sent.
 	known := ag.following(msg.TaskID) != nil
+	mark := ag.set.begun()
 	t, err := ag.get(ctx, msg.TaskID)
-	ag.learned(msg.TaskID, t, err)
+	ag.learned(mark, msg.TaskID, t, err)
 	if err != nil {
 		return ag.refused(msg.TaskID, known, msg.ContextID, "The message was not sent.", err), nil
 	}
@@ -288,6 +289,7 @@ func (ag *agent) begin(ctx context.Context, msg *a2a.Message, asked *a2a.TaskSta
 func (ag *agent) join(ctx context.Context, f *follow, msg *a2a.Message) (agenttool.Result, error) {
 	sctx, cancel := context.WithTimeout(ctx, ag.set.opts.Wait)
 	defer cancel()
+	mark := ag.set.begun()
 	res, err := ag.client.SendMessage(sctx, sendRequest(ag.addressed(ctx, msg)))
 	if err != nil {
 		return ag.untaken(msg, err), nil
@@ -300,17 +302,17 @@ func (ag *agent) join(ctx context.Context, f *follow, msg *a2a.Message) (agentto
 		return ag.took(replyResult(ag.name, msg.TaskID, r), msg.TaskID, r.ContextID), nil
 	case *a2a.Task:
 		if f != nil {
-			f.observe(r)
+			f.observe(mark, r)
 		} else if err := checkIDs(string(r.ID), r.ContextID); err != nil {
 			return ag.refused(msg.TaskID, true, msg.ContextID, "", err), nil
 		} else {
-			f = ag.followTask(ctx, r, nil, msg)
+			f = ag.followTask(ctx, mark, r, nil, msg)
 		}
 		// Without the extension's mark the agent may have taken the message
 		// for the answer to a question it had just asked, and works on with
 		// nothing following it.
 		if q := f.question(); q != nil && !ag.extended() && checkIDs(string(r.ID), r.ContextID) == nil {
-			f = ag.followTask(ctx, r, q, msg)
+			f = ag.followTask(ctx, mark, r, q, msg)
 		}
 	}
 	return handBack(ctx, f), nil
@@ -371,8 +373,9 @@ func (a *Agents) read(ctx context.Context, args readArgs) (agenttool.Result, err
 		return agenttool.Result{}, err
 	}
 	f := ag.following(id)
+	mark := ag.set.begun()
 	t, err := ag.get(ctx, id)
-	ag.learned(id, t, err)
+	ag.learned(mark, id, t, err)
 	if err != nil {
 		return ag.refused(id, f != nil, "", "", err), nil
 	}
@@ -380,7 +383,7 @@ func (a *Agents) read(ctx context.Context, args readArgs) (agenttool.Result, err
 		return ag.words(taskResult(ag.name, t, nil, 0, nil), t.ID, t.ContextID), nil
 	}
 	if f == nil {
-		f = ag.followTask(ctx, t, nil, &a2a.Message{})
+		f = ag.followTask(ctx, mark, t, nil, &a2a.Message{})
 	}
 	return ag.atEnd(ctx, f, t)
 }

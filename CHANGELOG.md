@@ -5,6 +5,10 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Fixed: an answer of an agent that was made before a question and arrived after the stream had brought the question no longer puts "working" over it. The question to the person was withdrawn and, where the stream stayed open, nothing brought it back, so the task waited for ever. An answer to a request (a read, a cancel, a message or a decision) is now dropped when what is known of the task changed since the request began, unless it says that the task has ended.
+
 ## v0.0.7 - 2026-12-31
 
 - Fixed: `agent_create` and `agent_close` are barriers for a client that reads it (agenttool's `mcpclient`): in one batch of calls, an `agent_send` after the create no longer runs beside it and finds no agent.

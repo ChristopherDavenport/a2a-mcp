@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -84,6 +85,9 @@ type follow struct {
 	withdraw context.CancelFunc
 	// decided is the last wait the harness decided.
 	decided *a2a.TaskStatus
+	// news is when what is known of the task last changed, by the set's count, 0
+	// when nothing is known.
+	news uint64
 	// said is what the agent said while working, heard naming the last, and
 	// left counts the first ones, no longer in said.
 	said  []saying
@@ -178,10 +182,16 @@ func (f *follow) live(call context.Context) (unhook func() bool) {
 	return context.AfterFunc(alive, func() { f.lose(context.Cause(alive).Error()) })
 }
 
-// track takes the first thing known of the task, before anything else is.
+// track takes the first thing known of the task, from the stream of the message.
 func (f *follow) track(ev a2a.Event) {
 	asked := f.asked
-	if f.absorb(ev) {
+	f.started(asked, f.absorb(ev))
+}
+
+// started readies a follow whose first word of the task is taken, rests saying
+// that the task does.
+func (f *follow) started(asked *a2a.TaskStatus, rests bool) {
+	if rests {
 		f.settle()
 	} else {
 		f.register(false)
@@ -193,9 +203,10 @@ func (f *follow) track(ev a2a.Event) {
 }
 
 // followTask follows a task that is known, sending nothing: from what t says
-// on, asked being a question it may still show and msg what was sent to it. With
-// none asked, a follow of the task there already is told t and returned.
-func (ag *agent) followTask(ctx context.Context, t *a2a.Task, asked *a2a.TaskStatus, msg *a2a.Message) *follow {
+// on, the answer to a request begun at mark, asked being a question it may
+// still show and msg what was sent to it. With none asked, a follow of the task
+// there already is told t and returned.
+func (ag *agent) followTask(ctx context.Context, mark uint64, t *a2a.Task, asked *a2a.TaskStatus, msg *a2a.Message) *follow {
 	// The work goes on already: there is no asking for a place.
 	free, _ := ag.place(false)
 	f := newFollow(ag, asked)
@@ -206,10 +217,10 @@ func (ag *agent) followTask(ctx context.Context, t *a2a.Task, asked *a2a.TaskSta
 		unhook()
 		f.stop()
 		free()
-		running.observe(t)
+		running.observe(mark, t)
 		return running
 	}
-	f.track(t)
+	f.started(asked, f.takeAnswer(mark, t))
 	go func() {
 		defer unhook()
 		f.follow(f.ctx, ag)
@@ -266,6 +277,7 @@ func (f *follow) follow(ctx context.Context, ag *agent) {
 		// begins a resubscribe with no snapshot of the task. Of such an agent, a
 		// change between the read and the subscribe is seen with the next event.
 		rctx, cancel := context.WithTimeout(ctx, readTimeout)
+		mark := ag.set.begun()
 		t, err := ag.get(rctx, id)
 		cancel()
 		switch {
@@ -274,7 +286,7 @@ func (f *follow) follow(ctx context.Context, ag *agent) {
 			return
 		case err == nil:
 			failing = time.Time{}
-			f.absorb(t)
+			f.takeAnswer(mark, t)
 		case failing.IsZero():
 			failing = time.Now()
 		case time.Since(failing) >= ag.set.opts.LostAfter:
@@ -397,22 +409,71 @@ func (f *follow) register(only bool) *follow {
 	return f
 }
 
-// observe takes a task as read by someone else, and ends the follow when
-// it says the task rests.
-func (f *follow) observe(t *a2a.Task) {
-	if f.absorb(t) {
+// observe takes a task as the answer to a call about it, begun at mark, and
+// ends the follow when it says the task rests.
+func (f *follow) observe(mark uint64, t *a2a.Task) {
+	if f.takeAnswer(mark, t) {
 		f.settle()
 	}
 }
 
-// absorb applies one event and reports whether the task now rests.
+// absorb applies one event of a stream, which says things in their order, and
+// reports whether the task now rests.
 func (f *follow) absorb(ev a2a.Event) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return f.apply(ev)
+}
+
+// takeAnswer takes ev, the answer to a request begun at mark, and reports whether
+// the task now rests. The answer was made at some time since: when what is known
+// of the task has changed since mark, nobody can say which of the two is newer,
+// so a task in it is dropped, but for one that has ended, which is older than
+// nothing. A follow with no stream open then reads again at once; with one, the
+// stream brings what is new. A message is taken whenever it comes: it is
+// something said, and of the task it says only that what it answers is behind it.
+func (f *follow) takeAnswer(mark uint64, ev a2a.Event) (rests bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if t, ok := ev.(*a2a.Task); ok && f.news > mark && !t.Status.State.Terminal() {
+		f.wakeUp()
+		return false
+	}
+	return f.apply(ev)
+}
+
+// wakeUp has the follow read again at once, after its stream when one is open.
+func (f *follow) wakeUp() {
+	select {
+	case f.wake <- struct{}{}:
+	default:
+	}
+}
+
+// sameArtifacts reports whether two readings of a task have the same artifacts.
+func sameArtifacts(a, b []*a2a.Artifact) bool {
+	return slices.EqualFunc(a, b, func(x, y *a2a.Artifact) bool { return reflect.DeepEqual(x, y) })
+}
+
+// apply takes what ev says of the task and reports whether it now rests. f.mu
+// is held.
+func (f *follow) apply(ev a2a.Event) bool {
 	// The first rest stands: an older reading may come after it.
+	set := f.agent.set
 	if f.over || f.restsLocked() {
 		return true
 	}
+	// A reading that only repeats what is known changes nothing, and no answer on
+	// its way is older for it.
+	was, made := f.task.Status, f.task.Artifacts
+	defer func() {
+		_, isTask := ev.(*a2a.Task)
+		_, isStatus := ev.(*a2a.TaskStatusUpdateEvent)
+		if (isTask || isStatus) && sameStatus(was, f.task.Status) && sameArtifacts(made, f.task.Artifacts) {
+			return
+		}
+		f.news = set.applied.Add(1)
+	}()
 	if info := ev.TaskInfo(); info.TaskID != "" {
 		f.task.ID = info.TaskID
 		if info.ContextID != "" {
@@ -732,14 +793,17 @@ func (a *Agents) find(ctx context.Context, id string) (agenttool.Task, error) {
 	}
 	rctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
+	mark := a.begun()
 	switch t, err := ag.get(rctx, f.id()); {
 	case errors.Is(err, a2a.ErrTaskNotFound):
 		f.lose(lostUnknown)
 		unhook()
 		return nil, agenttool.ErrTaskLost
-	case err == nil && f.absorb(t):
-		// It has ended, or waits for an answer: what was just read is all.
-		f.lose("")
+	case err == nil:
+		if f.takeAnswer(mark, t) {
+			// It has ended, or waits for an answer: what is known is all.
+			f.lose("")
+		}
 	}
 	// Any other failure is the follow's to outlast: an agent that is only away
 	// has not lost the task.

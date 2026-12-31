@@ -160,6 +160,17 @@ For the same reason a message to a task at work is not sent as a stream: such
 an agent takes it and is silent. The reply says it was taken, and the follow
 begins from it.
 
+## An answer to a request may be old
+
+A follow learns of its task from a stream, which says things in their order, and
+from answers to requests: a read, a cancel, a message. An answer made before a
+question and received after the stream brought it would put "working" over the
+question, and a stream that stays open says nothing more. So an answer is taken
+only when what is known of the task has not changed since its request began: a
+reading that repeats it changes nothing. Otherwise nobody can say which is newer,
+and the answer is dropped; a follow with no stream reads again. A task said to have ended is older than nothing and is always taken. The
+agent's status timestamps are not used: it need not give any.
+
 ## An error names no URL
 
 A configured URL may hold a secret, and a redirect names another's address. What

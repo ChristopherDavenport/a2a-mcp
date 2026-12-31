@@ -64,6 +64,70 @@ type fake struct {
 	bare bool
 	// approvals are the parts of each decision received.
 	approvals [][]map[string]any
+	// holdNext names the request whose next answer is made at once and given
+	// only when "old" is released: "get", "cancel" or "send", a message to a
+	// working task. "held" is closed as it is made.
+	holdNext string
+	// watched counts the times a stream of subscribe has said a task works.
+	watched int
+}
+
+func (f *fake) hold(request string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.holdNext = request
+}
+
+func (f *fake) watching() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.watched > 0
+}
+
+func saysWorking(ev a2a.Event) bool {
+	switch e := ev.(type) {
+	case *a2a.Task:
+		return e.Status.State == a2a.TaskStateWorking
+	case *a2a.TaskStatusUpdateEvent:
+		return e.Status.State == a2a.TaskStateWorking
+	}
+	return false
+}
+
+// keep keeps back the answer of a request, already made, until "old" is released.
+func (f *fake) keep(ctx context.Context, request string) {
+	f.mu.Lock()
+	held := f.holdNext == request
+	if held {
+		f.holdNext = ""
+	}
+	f.mu.Unlock()
+	if !held {
+		return
+	}
+	close(f.gate("held"))
+	select {
+	case <-f.gate("old"):
+	case <-ctx.Done():
+	}
+}
+
+// steeredData is the data of the first part of each message a working task took.
+func (f *fake) steeredData() (data []map[string]any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, m := range f.steered {
+		d, _ := m.Parts[0].Data().(map[string]any)
+		data = append(data, d)
+	}
+	return data
+}
+
+// requests are the sends and reads received, oldest first.
+func (f *fake) requests() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.histories...)
 }
 
 func (f *fake) decisions() [][]map[string]any {
@@ -185,6 +249,23 @@ func (f *fake) Execute(ctx context.Context, x *a2asrv.ExecutorContext) iter.Seq2
 				n := len(f.approvals)
 				f.mu.Unlock()
 				switch {
+				case mode == "later" && n == 1:
+					// At work, and then another call to be allowed, its
+					// execution going on: the stream stays open, and the
+					// decision is taken as a message to the working task.
+					ch := make(chan string, 4)
+					f.mu.Lock()
+					f.steers[x.TaskID] = ch
+					f.mu.Unlock()
+					if !status(a2a.TaskStateWorking, nil) || !wait("q2") || !status(a2a.TaskStateAuthRequired, escalate("next")) {
+						return
+					}
+					select {
+					case <-ch:
+						_ = artifact(a2a.NewTextPart("decided")) && status(a2a.TaskStateCompleted, nil)
+					case <-ctx.Done():
+					}
+					return
 				case mode == "again" && n == 1:
 					// Another call to be allowed at once: agentturn gives it
 					// an id of its own.
@@ -352,6 +433,14 @@ func (f *fake) Execute(ctx context.Context, x *a2asrv.ExecutorContext) iter.Seq2
 			status(a2a.TaskStateInputRequired, noID("again?"))
 		case "escalate":
 			status(a2a.TaskStateInputRequired, escalate(rest))
+		case "later":
+			// It works, then asks to be allowed a call, its execution going on,
+			// and takes messages all the while.
+			ch := make(chan string, 4)
+			f.mu.Lock()
+			f.steers[x.TaskID] = ch
+			f.mu.Unlock()
+			_ = status(a2a.TaskStateWorking, nil) && wait(rest) && status(a2a.TaskStateAuthRequired, escalate("one")) && wait("go")
 		case "guards":
 			// A wait the task does not end on: the agent's execution goes on.
 			_ = status(a2a.TaskStateWorking, nil) && wait(rest) && status(a2a.TaskStateAuthRequired, say("sign in")) && wait(rest+" in")
@@ -499,7 +588,22 @@ func (s steering) GetTask(ctx context.Context, req *a2a.GetTaskRequest) (*a2a.Ta
 		case <-ctx.Done():
 		}
 	}
-	return s.RequestHandler.GetTask(ctx, req)
+	t, err := s.RequestHandler.GetTask(ctx, req)
+	s.f.keep(ctx, "get")
+	return t, err
+}
+
+func (s steering) CancelTask(ctx context.Context, req *a2a.CancelTaskRequest) (*a2a.Task, error) {
+	s.f.mu.Lock()
+	held := s.f.holdNext == "cancel"
+	s.f.mu.Unlock()
+	if !held {
+		return s.RequestHandler.CancelTask(ctx, req)
+	}
+	// It takes the cancel and goes on for now.
+	t, err := s.task(ctx, req.ID)
+	s.f.keep(ctx, "cancel")
+	return t, err
 }
 
 // old is the stored task of an answer's question, when the agent sends it
@@ -529,7 +633,9 @@ func (s steering) SendMessage(ctx context.Context, req *a2a.SendMessageRequest) 
 	if ok, err := s.steer(ctx, req.Message); err != nil {
 		return nil, err
 	} else if ok {
-		return s.task(ctx, req.Message.TaskID)
+		t, err := s.task(ctx, req.Message.TaskID)
+		s.f.keep(ctx, "send")
+		return t, err
 	}
 	if t := s.old(ctx, req.Message); t != nil {
 		if s.f.isDeaf() {
@@ -583,6 +689,11 @@ func (s steering) SubscribeToTask(ctx context.Context, req *a2a.SubscribeToTaskR
 			if snapshot && err == nil {
 				snapshot = false
 				continue
+			}
+			if err == nil && saysWorking(ev) {
+				s.f.mu.Lock()
+				s.f.watched++
+				s.f.mu.Unlock()
 			}
 			if !yield(ev, err) {
 				return
