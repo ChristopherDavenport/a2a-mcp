@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.7 - 2026-12-31
 
 - Fixed: `agent_create` and `agent_close` are barriers for a client that reads it (agenttool's `mcpclient`): in one batch of calls, an `agent_send` after the create no longer runs beside it and finds no agent.
 - Fixed: `agents` and `agent_read` claim that a call may be run again, so one cut off is run again and not left as "outcome unknown".
