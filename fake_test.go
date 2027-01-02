@@ -70,7 +70,7 @@ type fake struct {
 	approvals [][]map[string]any
 	// holdNext names the request whose next answer is made at once and given
 	// only when "old" is released: "get", "cancel", "send", a message to a
-	// working task, or "snapshot", the first event of a resubscribe. With
+	// working task, or "snapshot" or "second", an event of a resubscribe. With
 	// "subscribing" that event is not made before. "held" is closed as the
 	// request is kept.
 	holdNext string
@@ -509,7 +509,8 @@ func (f *fake) Execute(ctx context.Context, x *a2asrv.ExecutorContext) iter.Seq2
 				}
 			}
 			_ = status(a2a.TaskStateWorking, nil) && wait(rest) && status(a2a.TaskStateAuthRequired, escalate("one")) && decided() &&
-				status(a2a.TaskStateAuthRequired, escalate("next")) && decided() && wait("go")
+				status(a2a.TaskStateAuthRequired, escalate("next")) && decided() && wait("go") &&
+				status(a2a.TaskStateCompleted, nil)
 		case "steps":
 			// It says something, then asks to be allowed a call.
 			_ = status(a2a.TaskStateWorking, nil) && wait(rest) && status(a2a.TaskStateWorking, say("step two")) &&
@@ -811,11 +812,13 @@ func (s steering) SubscribeToTask(ctx context.Context, req *a2a.SubscribeToTaskR
 		if _, err := s.task(ctx, req.ID); err == nil {
 			s.f.keep(ctx, "subscribing")
 		}
-		snapshot, first := drop, true
+		snapshot, n := drop, 0
 		for ev, err := range s.RequestHandler.SubscribeToTask(ctx, req) {
-			if first && err == nil {
-				first = false
+			if n++; n == 1 && err == nil {
 				s.f.keep(ctx, "snapshot")
+			}
+			if n == 2 && err == nil {
+				s.f.keep(ctx, "second")
 			}
 			if snapshot && err == nil {
 				snapshot = false

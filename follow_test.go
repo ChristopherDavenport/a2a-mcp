@@ -380,3 +380,32 @@ func TestWhatIsReadAgainIsAsOldAsItWas(t *testing.T) {
 		}
 	}
 }
+
+// A question from an older reading is withdrawn for what the task shows, and
+// the decision of that wait is awaited, for no longer than Wait.
+func TestAQuestionFromAnOlderReadingIsUnasked(t *testing.T) {
+	wait := func(call string) a2a.TaskStatus {
+		return a2a.TaskStatus{State: a2a.TaskStateInputRequired, Message: &a2a.Message{ID: "m" + call, Metadata: map[string]any{
+			metaEscalated: []any{map[string]any{"call_id": call, "name": "shell_exec", "arguments": "{}"}},
+		}}}
+	}
+	f := newFollow(&agent{set: New(Options{Wait: 20 * time.Millisecond}), alive: context.Background()}, nil)
+	f.live(context.Background())
+	old, decided, withdrawn := wait("1"), wait("2"), false
+	f.mu.Lock()
+	f.decided, f.asked, f.task.Status = &decided, &old, old
+	f.withdraw = func() { withdrawn = true }
+	f.unask(wait("2"))
+	if !withdrawn || f.withdraw != nil || f.asked != &decided || !sameListing(f.task.Status, decided) {
+		t.Errorf("withdrawn %t, asked %+v, the task %+v", withdrawn, f.asked, f.task.Status)
+	}
+	f.mu.Unlock()
+	select {
+	case <-f.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the decision is waited for past Wait")
+	}
+	if f.lost != lostUnanswered {
+		t.Errorf("lost %q", f.lost)
+	}
+}

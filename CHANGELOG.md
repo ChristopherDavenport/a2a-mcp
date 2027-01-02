@@ -9,7 +9,7 @@ versions may break the API.
 
 - Fixed: a decision of `Options.Approve` whose send failed is no longer said not to have been sent, with the task still waiting, when the message may have reached the agent. That is now said only where no connection was made for any send of it. Of any other failed send it is said that the decision may have arrived and that the task still waited when it was read; where the task cannot be read, that it is not known whether the agent took it, or, with no connection made, that it could not be sent.
 - Fixed: the first event of a stream taken up again is no longer put over what was heard of the task since the stream was asked for: it is the task as stored then. It withdrew a question `Options.Approve` was being asked and put it again with nothing changed, and after the decisions of two calls one after the other it could ask about the first once more, and that question stood. Such an event is now dropped, and the task read at once.
-
+- Fixed: a decision of `Options.Approve` is sent only when the task, read just before, lists the calls decided, each as it was shown, and the same before it is sent again. A reading that repeats the wait decided last changes nothing of what the set holds, so a question about an older one, brought by an event of a stream that came late, stood through that read, and the yes given to it was sent to the agent a second time.
 
 ## v0.0.9 - 2027-01-02
 

@@ -754,6 +754,8 @@ func (f *follow) finish(why string) {
 }
 
 // stands says that the task is as it was: an answer to it did not get through.
+// Where the task could not be read after, as for lostUnsentUnread, nobody can
+// say how it is, and the call says it is lost.
 func (f *follow) stands() bool {
 	return f.lost == lostUnanswered || f.lost == lostRefused || f.lost == lostUnsent || f.lost == lostMaybeSent
 }

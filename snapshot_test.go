@@ -2,6 +2,7 @@ package a2amcp_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -114,6 +115,96 @@ func TestASnapshotOlderThanTwoDecisions(t *testing.T) {
 	p.says <- &a2amcp.Decision{Approve: true}
 	eventually(t, "both decisions", func() bool { return len(agent.taken()) == 2 })
 	late(t, agent, p)
+}
+
+// However late an event of a stream comes, a call is sent one yes: what it
+// shows may be asked about again, and before anything is sent the task as read
+// must list the calls decided. The first event is kept from before both
+// decisions, or the one after it, which is taken for the newest.
+func TestNoCallIsSentTwoDecisions(t *testing.T) {
+	for _, kept := range []string{"snapshot", "second"} {
+		t.Run(kept, func(t *testing.T) {
+			agent := serve(t, serveOptions{})
+			p := newPerson()
+			one := &rig{t: t, agents: newSet(a2amcp.Options{}), agent: agent}
+			two := &rig{t: t, agents: newSet(a2amcp.Options{Approve: p.approve}), agent: agent}
+			one.add("fake", agent.client(t), agent.card)
+			two.add("fake", agent.client(t), agent.card)
+			res := one.connect().send("series q", "")
+			task, _ := ids(t, res)
+			// The stream is taken up before the first question for its second
+			// event to hold it, and after for its first to.
+			if kept == "snapshot" {
+				agent.release("q")
+				shows(t, one.connect(), task, "approval or a sign-in")
+			}
+			agent.hold(kept)
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			found, err := two.agents.Find(ctx, res.Task.ID())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kept == "second" {
+				eventually(t, "the stream taken up", agent.watching)
+				agent.release("q")
+			}
+			receive(t, "an event kept", agent.gate("held"))
+			second := two.connect()
+			yes := func(call string) {
+				t.Helper()
+				var got a2amcp.Approval
+				eventually(t, "the call "+call, func() bool {
+					second.task("agent_read", task)
+					select {
+					case got = <-p.asked:
+						return true
+					default:
+						return false
+					}
+				})
+				if got.CallID != call {
+					t.Fatalf("asked %+v, want %s", got, call)
+				}
+				p.says <- &a2amcp.Decision{Approve: true}
+			}
+			yes("1")
+			yes("2")
+			eventually(t, "both decisions", func() bool { return len(agent.taken()) == 2 })
+			before := len(agent.requests())
+			agent.release("old")
+			eventually(t, "the event taken", func() bool { return len(agent.requests()) > before || len(p.asked) > 0 })
+			select {
+			case got := <-p.asked:
+				// A later event is not told from a new one: the person is asked,
+				// and the task is read before their yes is sent.
+				if got.CallID != "1" {
+					t.Fatalf("asked %+v", got)
+				}
+				before = len(agent.requests())
+				p.says <- &a2amcp.Decision{Approve: true}
+				eventually(t, "the task read", func() bool { return len(agent.requests()) > before })
+			case <-time.After(100 * time.Millisecond):
+				if kept == "second" {
+					t.Error("not asked: the event was not taken for the newest")
+				}
+			}
+			time.Sleep(100 * time.Millisecond)
+			var sent []string
+			for _, d := range agent.steeredData() {
+				sent = append(sent, fmt.Sprintf("%v=%v", d["call_id"], d["approve"]))
+			}
+			if got := strings.Join(sent, " "); got != "1=true 2=true" {
+				t.Errorf("sent %q, want one yes for each call", got)
+			}
+			if len(p.asked) != 0 {
+				t.Errorf("asked again of %+v", <-p.asked)
+			}
+			// The follow has the task still, and its end.
+			agent.release("go")
+			want(t, outcome(t, found), "completed")
+		})
+	}
 }
 
 // A first event that is dropped may have been the newer, and the agent say no
