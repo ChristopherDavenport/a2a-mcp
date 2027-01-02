@@ -43,10 +43,12 @@ const (
 	lostUnanswered = "The agent did not take the answer: the task still waits."
 	lostRefused    = "The agent refused the decision: the task still waits."
 	lostUnsent     = "The decision could not be sent to the agent: the task still waits."
+	lostMaybeSent  = "Sending the decision to the agent failed: it may have arrived, and the task still waited when it was read."
 	// Of these the agent's word on the task is not had.
 	lostUnsure        = "It is not known whether the agent took the decision: it gave no answer to it, and the task could not be read."
 	lostUnread        = "The decision was not sent: the task could not be read from the agent."
 	lostRefusedUnread = "The agent refused the decision, and the task could not be read from it."
+	lostUnsentUnread  = "The decision could not be sent to the agent, and the task could not be read."
 )
 
 type follow struct {
@@ -739,7 +741,7 @@ func (f *follow) finish(why string) {
 
 // stands says that the task is as it was: an answer to it did not get through.
 func (f *follow) stands() bool {
-	return f.lost == lostUnanswered || f.lost == lostRefused || f.lost == lostUnsent
+	return f.lost == lostUnanswered || f.lost == lostRefused || f.lost == lostUnsent || f.lost == lostMaybeSent
 }
 
 // result is the call's result once the follow is over.

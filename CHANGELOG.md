@@ -5,6 +5,10 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Fixed: a decision of `Options.Approve` whose send failed is no longer said not to have been sent, with the task still waiting, when the message may have reached the agent. That is now said only where no connection was made for any send of it. Of any other failed send it is said that the decision may have arrived and that the task still waited when it was read; where the task cannot be read, that it is not known whether the agent took it, or, with no connection made, that it could not be sent.
+
 ## v0.0.9 - 2027-01-02
 
 - Fixed: a decision of `Options.Approve` is no longer sent for a call that changed while the function was asked. A wait that came again with other arguments under the same status message (or under none, in the same words) left the question standing, and the yes given for the arguments shown was applied to the others. The question is now withdrawn and asked anew, and the task is read once more before a decision is sent, and again before it is sent again: after a send that failed nothing more goes out until a read has succeeded and shows the call unchanged. It was sent again though the task could not be read.

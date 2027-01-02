@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"time"
 
@@ -221,6 +222,8 @@ func (f *follow) reread(ctx context.Context, ag *agent, id a2a.TaskID) bool {
 func (f *follow) send(ag *agent, asked *a2a.TaskStatus, msg *a2a.Message) {
 	opts := ag.set.opts
 	began, pause := time.Now(), firstPoll
+	// mayArrive is set once a send may have reached the agent.
+	mayArrive := false
 	for f.shows(asked) {
 		mark := ag.set.begun()
 		sctx, cancel := context.WithTimeout(f.ctx, opts.Wait)
@@ -232,6 +235,7 @@ func (f *follow) send(ag *agent, asked *a2a.TaskStatus, msg *a2a.Message) {
 			break
 		}
 		refused := errors.Is(err, a2a.ErrInvalidParams)
+		mayArrive = mayArrive || !unsent(err)
 		// It may have arrived, or the task have moved on: look before doing
 		// more. A read that does not count is made again while the task shows
 		// the wait.
@@ -254,11 +258,23 @@ func (f *follow) send(ag *agent, asked *a2a.TaskStatus, msg *a2a.Message) {
 		case refused:
 			f.giveUp(asked, lostRefusedUnread)
 		case time.Since(began) < opts.LostAfter:
+		case read && mayArrive:
+			// A read cannot show that a message will not arrive.
+			f.giveUp(asked, lostMaybeSent)
 		case read:
 			f.giveUp(asked, lostUnsent)
-		default:
+		case mayArrive:
 			f.giveUp(asked, lostUnsure)
+		default:
+			f.giveUp(asked, lostUnsentUnread)
 		}
 	}
 	f.wakeUp()
+}
+
+// unsent reports whether err proves that nothing of a request left: no
+// connection to the agent was made.
+func unsent(err error) bool {
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "dial"
 }

@@ -1,16 +1,23 @@
 package a2amcp_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	a2amcp "github.com/ChristopherDavenport/a2a-mcp"
 	"github.com/ChristopherDavenport/agenttool"
 	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/a2aproject/a2a-go/v2/a2aclient"
+	"github.com/a2aproject/a2a-go/v2/a2acompat/a2av0"
 )
 
 // person decides what a set asks: nil on says is no decision.
@@ -379,11 +386,21 @@ func TestADecisionWaitsForTheAgent(t *testing.T) {
 	}
 }
 
-// The agent refuses each send, or takes the request and never replies.
-func TestADecisionThatIsNeverSent(t *testing.T) {
+// The agent fails each send, or takes the request and never replies: it may
+// have the decision, though a read still shows the wait.
+func TestADecisionWithNoAnswer(t *testing.T) {
 	for name, fail := range map[string]http.HandlerFunc{
 		"broken": func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "broken", http.StatusBadGateway) },
 		"silent": func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() },
+		// The connection is reset once the request is read.
+		"reset": func(w http.ResponseWriter, _ *http.Request) {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				return
+			}
+			_ = conn.(*net.TCPConn).SetLinger(0)
+			_ = conn.Close()
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := newPerson()
@@ -394,8 +411,101 @@ func TestADecisionThatIsNeverSent(t *testing.T) {
 			r.agent.failSends(fail)
 			p.says <- &a2amcp.Decision{Approve: true}
 			got := ended(t, res)
-			want(t, got, "could not be sent", "still waits")
+			want(t, got, "input-required", "it may have arrived, and the task still waited when it was read")
+			if strings.Contains(got, "could not be sent") || strings.Contains(got, "still waits") {
+				t.Errorf("more is said than is known: %s", got)
+			}
 			nothingShown(t, got)
+		})
+	}
+}
+
+// nowhere is a port nothing can listen at, so that no connection to it is made.
+// The port of a server that was closed is not one: another server may get it.
+const nowhere = "127.0.0.1:0"
+
+// sendsNowhere is a client's way to an agent that takes its messages elsewhere,
+// to where no connection is made, from the send after the first after.
+type sendsNowhere struct {
+	after int32
+	// first is called before the first send taken elsewhere.
+	first func()
+	sends atomic.Int32
+}
+
+func (n *sendsNowhere) RoundTrip(r *http.Request) (*http.Response, error) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return nil, err
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	if strings.Contains(string(body), `"SendMessage"`) || strings.Contains(string(body), `"message/send"`) {
+		if at := n.sends.Add(1) - n.after; at > 0 {
+			if at == 1 && n.first != nil {
+				n.first()
+			}
+			r = r.Clone(r.Context())
+			r.URL.Host, r.Host = nowhere, nowhere
+		}
+	}
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// That a decision was not sent is said only where no send of it can have
+// arrived: where no connection was made for any of them.
+func TestADecisionWithNoConnection(t *testing.T) {
+	const unsent = "The decision could not be sent to the agent: the task still waits."
+	broken := func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "broken", http.StatusBadGateway) }
+	for name, c := range map[string]struct {
+		so serveOptions
+		// arrive is how many sends reach the agent, which fails them.
+		arrive int32
+		unread bool
+		want   []string
+	}{
+		"none made":      {want: []string{"auth-required", unsent}},
+		"none made, 0.3": {so: serveOptions{v03: true}, want: []string{"auth-required", unsent}},
+		"made once": {arrive: 1, want: []string{
+			"auth-required", "it may have arrived, and the task still waited when it was read"}},
+		"none made, and no read": {unread: true, want: []string{
+			"The decision could not be sent to the agent, and the task could not be read."}},
+		"made once, and no read": {arrive: 1, unread: true, want: []string{
+			"It is not known whether the agent took the decision"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPerson()
+			agent := serve(t, c.so)
+			way := &sendsNowhere{after: c.arrive}
+			if c.unread {
+				way.first = func() { agent.failReads() }
+			}
+			client, err := a2aclient.NewFromCard(context.Background(), agent.card,
+				a2av0.WithJSONRPCTransport(a2av0.JSONRPCTransportConfig{Client: &http.Client{Transport: way}}),
+				a2aclient.WithJSONRPCTransport(&http.Client{Transport: way}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := &rig{t: t, agents: newSet(a2amcp.Options{Approve: p.approve, Wait: time.Second, LostAfter: 200 * time.Millisecond}), agent: agent}
+			r.add("fake", client, agent.card)
+			// Its stream stays, so no poll gives the task up beside the send.
+			res := r.connect().send("recast q", "")
+			agent.release("q")
+			receive(t, "asked", p.asked)
+			if c.arrive > 0 {
+				agent.failSends(broken)
+			}
+			p.says <- &a2amcp.Decision{Approve: true}
+			got := ended(t, res)
+			want(t, got, c.want...)
+			for _, claim := range []string{"could not be sent", "still waits"} {
+				if !slices.ContainsFunc(c.want, func(w string) bool { return strings.Contains(w, claim) }) && strings.Contains(got, claim) {
+					t.Errorf("%q is said, which is not known: %s", claim, got)
+				}
+			}
+			nothingShown(t, got)
+			if d := agent.decisions(); len(d) != 0 {
+				t.Errorf("the agent got %v", d)
+			}
 		})
 	}
 }
