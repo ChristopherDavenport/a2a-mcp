@@ -5,6 +5,10 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Fixed: a decision of `Options.Approve` is no longer sent for a call that changed while the function was asked. A wait that came again with other arguments under the same status message (or under none, in the same words) left the question standing, and the yes given for the arguments shown was applied to the others. The question is now withdrawn and asked anew, and the task is read once more before a decision is sent.
+
 ## v0.0.8 - 2026-12-31
 
 - Fixed: an answer of an agent that was made before a question and arrived after the stream had brought the question no longer puts "working" over it. The question to the person was withdrawn and, where the stream stayed open, nothing brought it back, so the task waited for ever. An answer to a request (a read, a cancel, a message or a decision) is now dropped when what is known of the task changed since the request began, unless it says that the task has ended.

@@ -469,7 +469,7 @@ func (f *follow) apply(ev a2a.Event) bool {
 	defer func() {
 		_, isTask := ev.(*a2a.Task)
 		_, isStatus := ev.(*a2a.TaskStatusUpdateEvent)
-		if (isTask || isStatus) && sameStatus(was, f.task.Status) && sameArtifacts(made, f.task.Artifacts) {
+		if (isTask || isStatus) && sameStatus(was, f.task.Status) && sameListing(was, f.task.Status) && sameArtifacts(made, f.task.Artifacts) {
 			return
 		}
 		f.news = set.applied.Add(1)
@@ -518,7 +518,9 @@ func (f *follow) status(s a2a.TaskStatus) {
 		return
 	}
 	f.task.Status = s
-	if f.asked != nil && !sameStatus(*f.asked, s) {
+	// A question is withdrawn when the task waits so no longer: on another
+	// status, or on the same for a call that has changed.
+	if f.asked != nil && (!sameStatus(*f.asked, s) || !sameListing(*f.asked, s)) {
 		if f.withdraw != nil {
 			f.withdraw()
 		}

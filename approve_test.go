@@ -247,6 +247,92 @@ func TestAWaitThatEndsWithdrawsTheQuestion(t *testing.T) {
 	}
 }
 
+// A wait that changes while the harness is asked about it is asked about anew,
+// and the decision on what was shown before is not sent.
+func TestAWaitThatChangesWhileItIsAskedAbout(t *testing.T) {
+	for name, change := range map[string]func(t *testing.T, r *rig, p *person){
+		// The same status message, with another argument.
+		"the stream tells": func(t *testing.T, r *rig, p *person) {
+			r.agent.release("go")
+			receive(t, "withdrawn", p.gone)
+		},
+		// The stream says nothing of it.
+		"only a read shows it": func(_ *testing.T, r *rig, p *person) {
+			r.agent.recasts()
+			p.says <- &a2amcp.Decision{Approve: true}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPerson()
+			r := newRig(t, a2amcp.Options{Approve: p.approve}, serveOptions{})
+			res := r.connect().send("recast q", "")
+			r.agent.release("q")
+			first := receive(t, "asked", p.asked)
+			change(t, r, p)
+			again := receive(t, "asked again", p.asked)
+			if again.CallID != first.CallID || string(again.Arguments) != recastArguments {
+				t.Fatalf("asked %+v", again)
+			}
+			if got := r.agent.taken(); len(got) != 0 {
+				t.Fatalf("the decision on the call as it was is sent: %d messages", len(got))
+			}
+			p.says <- &a2amcp.Decision{Note: "no"}
+			want(t, ended(t, res), "completed", "  | decided")
+			got := r.agent.taken()
+			if len(got) != 1 {
+				t.Fatalf("%d messages were taken, want the one decision", len(got))
+			}
+			if d := got[0].Parts[0].Data().(map[string]any); d["approve"] != false || d["note"] != "no" {
+				t.Errorf("the agent got %v", d)
+			}
+		})
+	}
+}
+
+// A read made before the wait changed, and taken after, does not bring the
+// call back as it was.
+func TestAReadOlderThanAChangedWait(t *testing.T) {
+	p := newPerson()
+	r := newRig(t, a2amcp.Options{Approve: p.approve}, serveOptions{})
+	s := r.connect()
+	res := s.send("recast q", "")
+	task, _ := ids(t, res)
+	r.agent.release("q")
+	receive(t, "asked", p.asked)
+	r.agent.hold("get")
+	read := make(chan struct{})
+	go func() {
+		defer close(read)
+		s.task("agent_read", task)
+	}()
+	receive(t, "the read made", r.agent.gate("held"))
+	r.agent.release("go")
+	receive(t, "withdrawn", p.gone)
+	receive(t, "asked again", p.asked)
+	r.agent.release("old")
+	receive(t, "the read answered", read)
+	stands(t, p)
+	p.says <- &a2amcp.Decision{Approve: true}
+	ended(t, res)
+}
+
+// A decision whose task cannot be read before it is sent is given up in time,
+// and not sent.
+func TestADecisionThatCannotBeReadForIsGivenUp(t *testing.T) {
+	p := newPerson()
+	r := newRig(t, a2amcp.Options{Approve: p.approve, LostAfter: 200 * time.Millisecond}, serveOptions{})
+	res := r.connect().send("recast q", "")
+	r.agent.release("q")
+	receive(t, "asked", p.asked)
+	// Reads alone fail: the stream stays, and no poll is made beside it.
+	defer r.agent.failReads()()
+	p.says <- &a2amcp.Decision{Approve: true}
+	want(t, ended(t, res), "could not be sent to the agent")
+	if got := r.agent.taken(); len(got) != 0 {
+		t.Errorf("sent %d messages", len(got))
+	}
+}
+
 // A decision that cannot be sent is sent when the agent is back, and is not
 // asked for again.
 func TestADecisionWaitsForTheAgent(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -75,6 +76,19 @@ func sameCalls(a, b a2a.TaskStatus) bool {
 	return len(of) > 0 && slices.Equal(of, ids(a))
 }
 
+// sameListing reports whether b lists the calls a does, each by the same id,
+// with the same name and arguments: what whoever decides is shown.
+func sameListing(a, b a2a.TaskStatus) bool {
+	of := func(s a2a.TaskStatus) (listed []string) {
+		for _, c := range asks(s) {
+			listed = append(listed, fmt.Sprintf("%q %q %q", c.CallID, c.Name, c.Arguments))
+		}
+		slices.Sort(listed)
+		return listed
+	}
+	return slices.Equal(of(a), of(b))
+}
+
 // askLocked asks the harness about a wait it has not been asked about. The
 // wait is from then on as a question answered: not a rest, and not asked
 // again until the task is seen without it.
@@ -107,6 +121,9 @@ func (f *follow) ask(ctx context.Context, ag *agent, asked *a2a.TaskStatus, msg 
 		}
 		msg.Parts = append(msg.Parts, a2a.NewDataPart(data))
 	}
+	if msg.Parts != nil && !f.look(ctx, ag, asked, msg.TaskID) {
+		return
+	}
 	f.mu.Lock()
 	current := ctx.Err() == nil
 	if current {
@@ -121,6 +138,32 @@ func (f *follow) ask(ctx context.Context, ag *agent, asked *a2a.TaskStatus, msg 
 	f.mu.Unlock()
 	if current && msg.Parts != nil {
 		f.send(ag, asked, ag.addressed(f.ctx, msg))
+	}
+}
+
+// look reads the task before a decision on its wait is sent, again while it
+// cannot be read, so that a change of the wait that nothing told of is taken
+// first and withdraws the question. It reports whether the task was read; when
+// it was not and ctx is not done, the follow has ended.
+func (f *follow) look(ctx context.Context, ag *agent, asked *a2a.TaskStatus, id a2a.TaskID) bool {
+	for began, pause := time.Now(), firstPoll; ; pause = min(2*pause, maxPoll) {
+		rctx, cancel := context.WithTimeout(ctx, readTimeout)
+		mark := ag.set.begun()
+		t, err := ag.get(rctx, id)
+		cancel()
+		switch {
+		case err == nil:
+			f.observe(mark, t)
+			return true
+		case time.Since(began) >= ag.set.opts.LostAfter:
+			f.giveUp(asked, lostUnsent)
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(pause):
+		}
 	}
 }
 
