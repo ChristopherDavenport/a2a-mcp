@@ -696,10 +696,15 @@ func (s steering) GetTask(ctx context.Context, req *a2a.GetTaskRequest) (*a2a.Ta
 		}
 	}
 	t, err := s.RequestHandler.GetTask(ctx, req)
+	if err != nil {
+		// A read of a task the agent does not have is nobody's a test means: it
+		// may come from another process, on a port this agent was given.
+		return t, err
+	}
 	s.f.mu.Lock()
 	field, value := s.f.field, s.f.value
 	s.f.mu.Unlock()
-	if field != "" && err == nil && t.Status.Message != nil {
+	if field != "" && t.Status.Message != nil {
 		changed := *t
 		changed.Status.Message = recast(t.Status.Message, field, value)
 		t = &changed
@@ -717,7 +722,9 @@ func (s steering) CancelTask(ctx context.Context, req *a2a.CancelTaskRequest) (*
 	}
 	// It takes the cancel and goes on for now.
 	t, err := s.task(ctx, req.ID)
-	s.f.keep(ctx, "cancel")
+	if err == nil {
+		s.f.keep(ctx, "cancel")
+	}
 	return t, err
 }
 
@@ -801,7 +808,9 @@ func (s steering) SubscribeToTask(ctx context.Context, req *a2a.SubscribeToTaskR
 		}
 		// The stream can be kept back before its first event is made, and once
 		// it is.
-		s.f.keep(ctx, "subscribing")
+		if _, err := s.task(ctx, req.ID); err == nil {
+			s.f.keep(ctx, "subscribing")
+		}
 		snapshot, first := drop, true
 		for ev, err := range s.RequestHandler.SubscribeToTask(ctx, req) {
 			if first && err == nil {
