@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.9 - 2027-01-02
 
 - Fixed: a decision of `Options.Approve` is no longer sent for a call that changed while the function was asked. A wait that came again with other arguments under the same status message (or under none, in the same words) left the question standing, and the yes given for the arguments shown was applied to the others. The question is now withdrawn and asked anew, and the task is read once more before a decision is sent, and again before it is sent again: after a send that failed nothing more goes out until a read has succeeded and shows the call unchanged. It was sent again though the task could not be read.
 - Fixed: arguments of a call that an agent sends as anything but a string are given to `Options.Approve` as their JSON. They were left out, and the call was decided without them.
