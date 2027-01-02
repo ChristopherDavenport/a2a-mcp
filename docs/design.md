@@ -105,7 +105,9 @@ A decision is for the call as it was shown. An agent's decision message names th
 call alone, so a wait that comes again for the same call with other arguments
 would take a yes given for the old ones. The question is then withdrawn and asked
 anew, and the task is read once more before anything is sent, for a change the
-stream has not told. The same calls waited for again, unchanged, are the same
+stream has not told. A read that fails, or that something heard since it began
+overtakes, is not that read; and after a send that failed, nothing goes out again
+before one. The same calls waited for again, unchanged, are the same
 question, and a decision on them stands. What the agent does with a decision
 that crosses a change on the way is its own.
 

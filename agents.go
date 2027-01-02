@@ -130,8 +130,9 @@ type Options struct {
 	// and nothing bounds it; its context ends when the task no longer waits,
 	// when the wait is for a call with another name or arguments, or the follow
 	// ends, and what it returns then is dropped. The same calls waited for
-	// again, unchanged, are the same question. The task is read once more
-	// before a decision is sent, so that none goes for a call that has changed.
+	// again, unchanged, are the same question. The task is read before a
+	// decision is sent, and again before one is sent again, so that none goes
+	// for a call that has changed; while it cannot be read nothing is sent.
 	// false is no decision: the task is left waiting and the MCP task ends
 	// saying so.
 	// With Approve nil every wait ends so.

@@ -7,10 +7,10 @@ versions may break the API.
 
 ## Unreleased
 
-- Fixed: a decision of `Options.Approve` is no longer sent for a call that changed while the function was asked. A wait that came again with other arguments under the same status message (or under none, in the same words) left the question standing, and the yes given for the arguments shown was applied to the others. The question is now withdrawn and asked anew, and the task is read once more before a decision is sent.
+- Fixed: a decision of `Options.Approve` is no longer sent for a call that changed while the function was asked. A wait that came again with other arguments under the same status message (or under none, in the same words) left the question standing, and the yes given for the arguments shown was applied to the others. The question is now withdrawn and asked anew, and the task is read once more before a decision is sent, and again before it is sent again: after a send that failed nothing more goes out until a read has succeeded and shows the call unchanged. It was sent again though the task could not be read.
 - Fixed: arguments of a call that an agent sends as anything but a string are given to `Options.Approve` as their JSON. They were left out, and the call was decided without them.
 - Changed: a wait for the same calls, sent again in a new message while `Options.Approve` is asked, is the same question: it is not withdrawn and asked again.
-- Changed: where the task cannot be read, a decision that is given up is said to be not sent, or not known to have been taken. It was said that the task still waits.
+- Changed: where the task cannot be read, a decision that is given up is said to be not sent, not known to have been taken, or refused. It was said that the task still waits.
 
 ## v0.0.8 - 2026-12-31
 

@@ -155,7 +155,7 @@ func (f *follow) ask(ctx context.Context, ag *agent, asked *a2a.TaskStatus, msg 
 		}
 		msg.Parts = append(msg.Parts, a2a.NewDataPart(data))
 	}
-	if msg.Parts != nil && !f.look(ctx, ag, asked, msg.TaskID) {
+	if msg.Parts != nil && !f.look(ctx, ag, msg.TaskID) {
 		return
 	}
 	f.mu.Lock()
@@ -177,22 +177,18 @@ func (f *follow) ask(ctx context.Context, ag *agent, asked *a2a.TaskStatus, msg 
 	}
 }
 
-// look reads the task before a decision on its wait is sent, again while it
-// cannot be read, so that a change of the wait that nothing told of is taken
-// first and withdraws the question. It reports whether the task was read; when
-// it was not and ctx is not done, the follow has ended.
-func (f *follow) look(ctx context.Context, ag *agent, asked *a2a.TaskStatus, id a2a.TaskID) bool {
+// look reads the task before a decision on its wait is sent, so that a change
+// of the wait that nothing told of is taken first and withdraws the question. A
+// read that fails, or that is dropped because something was heard since it
+// began, does not count, and the task is read again. It reports whether the task
+// was read; when it was not and ctx is not done, the follow has ended.
+func (f *follow) look(ctx context.Context, ag *agent, id a2a.TaskID) bool {
 	for began, pause := time.Now(), firstPoll; ; pause = min(2*pause, maxPoll) {
-		rctx, cancel := context.WithTimeout(ctx, readTimeout)
-		mark := ag.set.begun()
-		t, err := ag.get(rctx, id)
-		cancel()
-		switch {
-		case err == nil:
-			f.observe(mark, t)
+		if f.reread(ctx, ag, id) {
 			return true
-		case time.Since(began) >= ag.set.opts.LostAfter:
-			f.giveUp(asked, lostUnread)
+		}
+		if time.Since(began) >= ag.set.opts.LostAfter {
+			f.giveUpAsking(ctx, lostUnread)
 			return false
 		}
 		select {
@@ -203,13 +199,28 @@ func (f *follow) look(ctx context.Context, ag *agent, asked *a2a.TaskStatus, id 
 	}
 }
 
+// reread reads the task once, and reports whether what was read was taken.
+func (f *follow) reread(ctx context.Context, ag *agent, id a2a.TaskID) bool {
+	rctx, cancel := context.WithTimeout(ctx, readTimeout)
+	defer cancel()
+	mark := ag.set.begun()
+	t, err := ag.get(rctx, id)
+	if err != nil {
+		return false
+	}
+	rests, dropped := f.take(mark, t)
+	if rests {
+		f.settle()
+	}
+	return !dropped
+}
+
 // send sends the decisions, again while they do not arrive and the task
-// waits for them, and wakes the follow to see what comes of it.
+// waits for them, and wakes the follow to see what comes of it. Nothing is
+// sent again before the task has been read and shows the calls as decided.
 func (f *follow) send(ag *agent, asked *a2a.TaskStatus, msg *a2a.Message) {
 	opts := ag.set.opts
 	began, pause := time.Now(), firstPoll
-	// read is whether the task was read since the last send.
-	read := false
 	for f.shows(asked) {
 		mark := ag.set.begun()
 		sctx, cancel := context.WithTimeout(f.ctx, opts.Wait)
@@ -220,29 +231,33 @@ func (f *follow) send(ag *agent, asked *a2a.TaskStatus, msg *a2a.Message) {
 			f.await(asked, opts.Wait)
 			break
 		}
-		select {
-		case <-f.ctx.Done():
-		case <-time.After(pause):
-		}
-		pause = min(2*pause, maxPoll)
-		// It may have arrived, or the task have moved on: look before
-		// sending again.
-		rctx, cancel := context.WithTimeout(f.ctx, readTimeout)
-		mark = ag.set.begun()
-		t, rerr := ag.get(rctx, msg.TaskID)
-		if read = rerr == nil; read {
-			f.takeAnswer(mark, t)
-		}
-		cancel()
-		switch {
-		case errors.Is(err, a2a.ErrInvalidParams):
-			f.giveUp(asked, lostRefused)
-		case time.Since(began) >= opts.LostAfter:
-			why := lostUnsent
-			if !read {
-				why = lostUnsure
+		refused := errors.Is(err, a2a.ErrInvalidParams)
+		// It may have arrived, or the task have moved on: look before doing
+		// more. A read that does not count is made again while the task shows
+		// the wait.
+		read := false
+		for {
+			select {
+			case <-f.ctx.Done():
+			case <-time.After(pause):
 			}
-			f.giveUp(asked, why)
+			pause = min(2*pause, maxPoll)
+			read = f.reread(f.ctx, ag, msg.TaskID)
+			if read || refused || time.Since(began) >= opts.LostAfter || !f.shows(asked) {
+				break
+			}
+		}
+		// Each of these does nothing when the task waits so no longer.
+		switch {
+		case refused && read:
+			f.giveUp(asked, lostRefused)
+		case refused:
+			f.giveUp(asked, lostRefusedUnread)
+		case time.Since(began) < opts.LostAfter:
+		case read:
+			f.giveUp(asked, lostUnsent)
+		default:
+			f.giveUp(asked, lostUnsure)
 		}
 	}
 	f.wakeUp()

@@ -43,9 +43,10 @@ const (
 	lostUnanswered = "The agent did not take the answer: the task still waits."
 	lostRefused    = "The agent refused the decision: the task still waits."
 	lostUnsent     = "The decision could not be sent to the agent: the task still waits."
-	// Of these two the agent's word on the task is not had.
-	lostUnsure = "It is not known whether the agent took the decision: it gave no answer to it, and the task could not be read."
-	lostUnread = "The decision was not sent: the task could not be read from the agent."
+	// Of these the agent's word on the task is not had.
+	lostUnsure        = "It is not known whether the agent took the decision: it gave no answer to it, and the task could not be read."
+	lostUnread        = "The decision was not sent: the task could not be read from the agent."
+	lostRefusedUnread = "The agent refused the decision, and the task could not be read from it."
 )
 
 type follow struct {
@@ -436,13 +437,19 @@ func (f *follow) absorb(ev a2a.Event) bool {
 // stream brings what is new. A message is taken whenever it comes: it is
 // something said, and of the task it says only that what it answers is behind it.
 func (f *follow) takeAnswer(mark uint64, ev a2a.Event) (rests bool) {
+	rests, _ = f.take(mark, ev)
+	return rests
+}
+
+// take is takeAnswer that says too whether ev was dropped.
+func (f *follow) take(mark uint64, ev a2a.Event) (rests, dropped bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if t, ok := ev.(*a2a.Task); ok && f.news > mark && !t.Status.State.Terminal() {
 		f.wakeUp()
-		return false
+		return false, true
 	}
-	return f.apply(ev)
+	return f.apply(ev), false
 }
 
 // wakeUp has the follow read again at once, after its stream when one is open.
@@ -663,6 +670,16 @@ func (f *follow) giveUp(asked *a2a.TaskStatus, why string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if asked != nil && f.asked == asked {
+		f.finish(why)
+	}
+}
+
+// giveUpAsking ends a follow for why while the question whose context ctx is
+// still stands, in whatever message the wait was said last.
+func (f *follow) giveUpAsking(ctx context.Context, why string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if ctx.Err() == nil {
 		f.finish(why)
 	}
 }

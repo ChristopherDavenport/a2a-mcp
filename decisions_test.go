@@ -4,10 +4,15 @@ package a2amcp_test
 // this agent, with this name and these arguments. Anything else is asked again.
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	a2amcp "github.com/ChristopherDavenport/a2a-mcp"
 	"github.com/ChristopherDavenport/agenttool"
@@ -23,11 +28,11 @@ type atWork struct {
 	first a2amcp.Approval
 }
 
-func newAtWork(t *testing.T, o a2amcp.Options) *atWork {
+func newAtWork(t *testing.T, o a2amcp.Options, so ...serveOptions) *atWork {
 	t.Helper()
 	p := newPerson()
 	o.Approve = p.approve
-	w := &atWork{rig: newRig(t, o, serveOptions{}), p: p}
+	w := &atWork{rig: newRig(t, o, append(so, serveOptions{})[0]), p: p}
 	w.res = w.connect().send("recast q", "")
 	w.agent.release("q")
 	w.first = receive(t, "asked", p.asked)
@@ -78,6 +83,21 @@ func (w *atWork) recast() {
 		call, _ := listed[0].(map[string]any)
 		return call["arguments"] == recastArguments
 	})
+}
+
+// flaky serves the agent by fn, which passes on what it does not answer itself.
+func (w *atWork) flaky(fn func(rw http.ResponseWriter, r *http.Request, body string, pass func())) {
+	working := *w.agent.handler.Load()
+	var h http.Handler = http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(rw, "broken", http.StatusBadGateway)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		fn(rw, r, string(body), func() { working.ServeHTTP(rw, r) })
+	})
+	w.agent.handler.Store(&h)
 }
 
 // decided is what each decision the agent took says of approve, in order.
@@ -159,6 +179,58 @@ func TestADecisionCoversWhatWasShown(t *testing.T) {
 		took(t, w.agent, false)
 	})
 
+	// Nothing is sent again until the task has been read.
+	for name, so := range map[string]serveOptions{"streaming": {}, "polled": {noStreaming: true}} {
+		t.Run("b: other arguments, a send that did not arrive and reads that failed, "+name, func(t *testing.T) {
+			w := newAtWork(t, a2amcp.Options{}, so)
+			var lost, mended atomic.Bool
+			failed := make(chan struct{}, 10)
+			w.flaky(func(rw http.ResponseWriter, _ *http.Request, body string, pass func()) {
+				switch {
+				case strings.Contains(body, `"SendMessage"`) && lost.CompareAndSwap(false, true):
+					w.agent.recasts("arguments", recastArguments)
+					http.Error(rw, "broken", http.StatusBadGateway)
+				case strings.Contains(body, `"GetTask"`) && lost.Load() && !mended.Load():
+					select {
+					case failed <- struct{}{}:
+					default:
+					}
+					http.Error(rw, "broken", http.StatusBadGateway)
+				default:
+					pass()
+				}
+			})
+			w.p.says <- &a2amcp.Decision{Approve: true}
+			for range cap(failed) {
+				receive(t, "a read that failed", failed)
+			}
+			took(t, w.agent)
+			mended.Store(true)
+			w.again(shell, recastArguments)
+			took(t, w.agent)
+			w.p.says <- &a2amcp.Decision{}
+			ended(t, w.res)
+			took(t, w.agent, false)
+		})
+	}
+
+	// The read before the send is of before something that was heard: it is made
+	// again, and shows what nothing told of.
+	t.Run("b: other arguments, and the read for the send overtaken", func(t *testing.T) {
+		w := newAtWork(t, a2amcp.Options{})
+		w.agent.hold("get")
+		w.p.says <- &a2amcp.Decision{Approve: true}
+		receive(t, "the read made", w.agent.gate("held"))
+		w.resaid()
+		w.agent.recasts("arguments", recastArguments)
+		w.agent.release("old")
+		w.again(shell, recastArguments)
+		took(t, w.agent)
+		w.p.says <- &a2amcp.Decision{}
+		ended(t, w.res)
+		took(t, w.agent, false)
+	})
+
 	t.Run("c: another tool name", func(t *testing.T) {
 		w := newAtWork(t, a2amcp.Options{})
 		w.agent.recasts("name", "file_delete")
@@ -194,6 +266,16 @@ func TestADecisionCoversWhatWasShown(t *testing.T) {
 		w.p.says <- &a2amcp.Decision{Approve: true}
 		want(t, ended(t, w.res), "completed", "  | decided")
 		took(t, w.agent, true)
+	})
+
+	// The question is given up on the wait as it was said last.
+	t.Run("d: the same call asked again, and no read after", func(t *testing.T) {
+		w := newAtWork(t, a2amcp.Options{LostAfter: 200 * time.Millisecond})
+		w.resaid()
+		defer w.agent.failReads()()
+		w.p.says <- &a2amcp.Decision{Approve: true}
+		want(t, ended(t, w.res), "was not sent: the task could not be read")
+		took(t, w.agent)
 	})
 
 	t.Run("e: the same call of another task", func(t *testing.T) {
@@ -275,6 +357,31 @@ func TestADecisionCoversWhatWasShown(t *testing.T) {
 		d := r.agent.decisions()
 		if len(d) != 2 || d[1][0]["approve"] != false || len(p.asked) != 0 {
 			t.Errorf("the agent got %v", d)
+		}
+	})
+
+	// A refusal of which no read tells more leaves nothing known of the wait.
+	t.Run("h: a decision the agent refuses, and no read after", func(t *testing.T) {
+		w := newAtWork(t, a2amcp.Options{})
+		var sent atomic.Bool
+		w.agent.mu.Lock()
+		w.agent.refuses = true
+		w.agent.mu.Unlock()
+		w.flaky(func(rw http.ResponseWriter, _ *http.Request, body string, pass func()) {
+			if strings.Contains(body, `"GetTask"`) && sent.Load() {
+				http.Error(rw, "broken", http.StatusBadGateway)
+				return
+			}
+			if strings.Contains(body, `"SendMessage"`) {
+				sent.Store(true)
+			}
+			pass()
+		})
+		w.p.says <- &a2amcp.Decision{Approve: true}
+		got := ended(t, w.res)
+		want(t, got, "refused the decision", "could not be read")
+		if strings.Contains(got, "still waits") {
+			t.Errorf("said to wait, unread: %s", got)
 		}
 	})
 
