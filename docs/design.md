@@ -178,8 +178,14 @@ question and received after the stream brought it would put "working" over the
 question, and a stream that stays open says nothing more. So an answer is taken
 only when what is known of the task has not changed since its request began: a
 reading that repeats it changes nothing. Otherwise nobody can say which is newer,
-and the answer is dropped; a follow with no stream reads again. A task said to have ended is older than nothing and is always taken. The
-agent's status timestamps are not used: it need not give any.
+and the answer is dropped; a follow with no stream reads again. A task said to
+have ended is older than nothing and is always taken. The agent's status
+timestamps are not used: it need not give any.
+
+The first event of a stream taken up again is such an answer: the task as it was
+stored when the stream was asked for. It is taken by the same rule. One that is
+dropped may all the same have been the newer, and the stream need say no more,
+so the follow leaves the stream and reads.
 
 ## An error names no URL
 

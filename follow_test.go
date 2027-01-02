@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -15,8 +16,19 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2aclient"
 )
 
-// The tests' agents answer at once.
-func init() { firstPoll, maxPoll = 10*time.Millisecond, 50*time.Millisecond }
+// The tests' agents answer at once. longPolls, set for a process of its own,
+// has nothing a follow does wait for a pause of its to pass.
+func init() {
+	firstPoll, maxPoll = 10*time.Millisecond, 50*time.Millisecond
+	if os.Getenv(longPolls) != "" {
+		firstPoll, maxPoll = time.Hour, time.Hour
+	}
+}
+
+const longPolls = "A2AMCP_TEST_LONG_POLLS"
+
+// LongPolls is the name of the variable that lengthens the pauses.
+const LongPolls = longPolls
 
 // Woken reports that the follow of a task was told to read again and has not
 // yet: its stream is open.
@@ -366,5 +378,34 @@ func TestWhatIsReadAgainIsAsOldAsItWas(t *testing.T) {
 		if read(); f.where(time.Now()) != `said 1m ago: "on it"` {
 			t.Errorf("id %q: %s", id, f.where(time.Now()))
 		}
+	}
+}
+
+// A question from an older reading is withdrawn for what the task shows, and
+// the decision of that wait is awaited, for no longer than Wait.
+func TestAQuestionFromAnOlderReadingIsUnasked(t *testing.T) {
+	wait := func(call string) a2a.TaskStatus {
+		return a2a.TaskStatus{State: a2a.TaskStateInputRequired, Message: &a2a.Message{ID: "m" + call, Metadata: map[string]any{
+			metaEscalated: []any{map[string]any{"call_id": call, "name": "shell_exec", "arguments": "{}"}},
+		}}}
+	}
+	f := newFollow(&agent{set: New(Options{Wait: 20 * time.Millisecond}), alive: context.Background()}, nil)
+	f.live(context.Background())
+	old, decided, withdrawn := wait("1"), wait("2"), false
+	f.mu.Lock()
+	f.decided, f.asked, f.task.Status = &decided, &old, old
+	f.withdraw = func() { withdrawn = true }
+	f.unask(wait("2"))
+	if !withdrawn || f.withdraw != nil || f.asked != &decided || !sameListing(f.task.Status, decided) {
+		t.Errorf("withdrawn %t, asked %+v, the task %+v", withdrawn, f.asked, f.task.Status)
+	}
+	f.mu.Unlock()
+	select {
+	case <-f.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the decision is waited for past Wait")
+	}
+	if f.lost != lostUnanswered {
+		t.Errorf("lost %q", f.lost)
 	}
 }

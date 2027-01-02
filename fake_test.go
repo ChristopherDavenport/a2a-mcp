@@ -69,8 +69,10 @@ type fake struct {
 	// approvals are the parts of each decision received.
 	approvals [][]map[string]any
 	// holdNext names the request whose next answer is made at once and given
-	// only when "old" is released: "get", "cancel" or "send", a message to a
-	// working task. "held" is closed as it is made.
+	// only when "old" is released: "get", "cancel", "send", a message to a
+	// working task, or "snapshot" or "second", an event of a resubscribe. With
+	// "subscribing" that event is not made before. "held" is closed as the
+	// request is kept.
 	holdNext string
 	// watched counts the times a stream of subscribe has said a task works.
 	watched int
@@ -491,6 +493,28 @@ func (f *fake) Execute(ctx context.Context, x *a2asrv.ExecutorContext) iter.Seq2
 				return
 			}
 			_ = artifact(a2a.NewTextPart("decided")) && status(a2a.TaskStateCompleted, nil)
+		case "series":
+			// Two calls to be allowed, one after the other, with no word between,
+			// and none after until released.
+			ch := make(chan string, 4)
+			f.mu.Lock()
+			f.steers[x.TaskID] = ch
+			f.mu.Unlock()
+			decided := func() bool {
+				select {
+				case <-ch:
+					return true
+				case <-ctx.Done():
+					return false
+				}
+			}
+			_ = status(a2a.TaskStateWorking, nil) && wait(rest) && status(a2a.TaskStateAuthRequired, escalate("one")) && decided() &&
+				status(a2a.TaskStateAuthRequired, escalate("next")) && decided() && wait("go") &&
+				status(a2a.TaskStateCompleted, nil)
+		case "steps":
+			// It says something, then asks to be allowed a call.
+			_ = status(a2a.TaskStateWorking, nil) && wait(rest) && status(a2a.TaskStateWorking, say("step two")) &&
+				wait(rest+" step") && status(a2a.TaskStateAuthRequired, escalate("one")) && wait("go")
 		case "guards":
 			// A wait the task does not end on: the agent's execution goes on.
 			_ = status(a2a.TaskStateWorking, nil) && wait(rest) && status(a2a.TaskStateAuthRequired, say("sign in")) && wait(rest+" in")
@@ -673,10 +697,15 @@ func (s steering) GetTask(ctx context.Context, req *a2a.GetTaskRequest) (*a2a.Ta
 		}
 	}
 	t, err := s.RequestHandler.GetTask(ctx, req)
+	if err != nil {
+		// A read of a task the agent does not have is nobody's a test means: it
+		// may come from another process, on a port this agent was given.
+		return t, err
+	}
 	s.f.mu.Lock()
 	field, value := s.f.field, s.f.value
 	s.f.mu.Unlock()
-	if field != "" && err == nil && t.Status.Message != nil {
+	if field != "" && t.Status.Message != nil {
 		changed := *t
 		changed.Status.Message = recast(t.Status.Message, field, value)
 		t = &changed
@@ -694,7 +723,9 @@ func (s steering) CancelTask(ctx context.Context, req *a2a.CancelTaskRequest) (*
 	}
 	// It takes the cancel and goes on for now.
 	t, err := s.task(ctx, req.ID)
-	s.f.keep(ctx, "cancel")
+	if err == nil {
+		s.f.keep(ctx, "cancel")
+	}
 	return t, err
 }
 
@@ -776,8 +807,19 @@ func (s steering) SubscribeToTask(ctx context.Context, req *a2a.SubscribeToTaskR
 			case <-ctx.Done():
 			}
 		}
-		snapshot := drop
+		// The stream can be kept back before its first event is made, and once
+		// it is.
+		if _, err := s.task(ctx, req.ID); err == nil {
+			s.f.keep(ctx, "subscribing")
+		}
+		snapshot, n := drop, 0
 		for ev, err := range s.RequestHandler.SubscribeToTask(ctx, req) {
+			if n++; n == 1 && err == nil {
+				s.f.keep(ctx, "snapshot")
+			}
+			if n == 2 && err == nil {
+				s.f.keep(ctx, "second")
+			}
 			if snapshot && err == nil {
 				snapshot = false
 				continue

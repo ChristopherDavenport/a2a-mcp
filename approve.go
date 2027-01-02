@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"time"
 
@@ -155,11 +156,21 @@ func (f *follow) ask(ctx context.Context, ag *agent, asked *a2a.TaskStatus, msg 
 		}
 		msg.Parts = append(msg.Parts, a2a.NewDataPart(data))
 	}
-	if msg.Parts != nil && !f.look(ctx, ag, msg.TaskID) {
-		return
+	var now a2a.TaskStatus
+	if msg.Parts != nil {
+		var read bool
+		if now, read = f.look(ctx, ag, msg.TaskID); !read {
+			return
+		}
 	}
 	f.mu.Lock()
 	current := ctx.Err() == nil
+	// A decision is sent only for calls the task as just read lists, each as it
+	// was shown, whatever the follow holds of it.
+	if current && msg.Parts != nil && !sameListing(*asked, now) {
+		f.unask(now)
+		current = false
+	}
 	if current {
 		// The wait as it was said last, which may be a message since.
 		asked = f.asked
@@ -177,42 +188,56 @@ func (f *follow) ask(ctx context.Context, ag *agent, asked *a2a.TaskStatus, msg 
 	}
 }
 
+// unask withdraws the question that stands, of whose calls now, the task as
+// just read, does not list each as it was shown. Only a reading of the wait
+// decided last leaves such a question standing: any other is taken, and
+// withdraws it. So now is what the task shows, and that decision is awaited.
+// f.mu is held.
+func (f *follow) unask(now a2a.TaskStatus) {
+	f.withdraw()
+	f.task.Status = now
+	f.asked, f.withdraw = f.decided, nil
+	f.await(f.asked, f.agent.set.opts.Wait)
+}
+
 // look reads the task before a decision on its wait is sent, so that a change
 // of the wait that nothing told of is taken first and withdraws the question. A
 // read that fails, or that is dropped because something was heard since it
-// began, does not count, and the task is read again. It reports whether the task
-// was read; when it was not and ctx is not done, the follow has ended.
-func (f *follow) look(ctx context.Context, ag *agent, id a2a.TaskID) bool {
+// began, does not count, and the task is read again. It gives the status read
+// and reports whether the task was read; when it was not and ctx is not done,
+// the follow has ended.
+func (f *follow) look(ctx context.Context, ag *agent, id a2a.TaskID) (a2a.TaskStatus, bool) {
 	for began, pause := time.Now(), firstPoll; ; pause = min(2*pause, maxPoll) {
-		if f.reread(ctx, ag, id) {
-			return true
+		if now, read := f.reread(ctx, ag, id); read {
+			return now, true
 		}
 		if time.Since(began) >= ag.set.opts.LostAfter {
 			f.giveUpAsking(ctx, lostUnread)
-			return false
+			return a2a.TaskStatus{}, false
 		}
 		select {
 		case <-ctx.Done():
-			return false
+			return a2a.TaskStatus{}, false
 		case <-time.After(pause):
 		}
 	}
 }
 
-// reread reads the task once, and reports whether what was read was taken.
-func (f *follow) reread(ctx context.Context, ag *agent, id a2a.TaskID) bool {
+// reread reads the task once. It gives the status read and reports whether what
+// was read was taken.
+func (f *follow) reread(ctx context.Context, ag *agent, id a2a.TaskID) (a2a.TaskStatus, bool) {
 	rctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
 	mark := ag.set.begun()
 	t, err := ag.get(rctx, id)
 	if err != nil {
-		return false
+		return a2a.TaskStatus{}, false
 	}
 	rests, dropped := f.take(mark, t)
 	if rests {
 		f.settle()
 	}
-	return !dropped
+	return t.Status, !dropped
 }
 
 // send sends the decisions, again while they do not arrive and the task
@@ -221,6 +246,8 @@ func (f *follow) reread(ctx context.Context, ag *agent, id a2a.TaskID) bool {
 func (f *follow) send(ag *agent, asked *a2a.TaskStatus, msg *a2a.Message) {
 	opts := ag.set.opts
 	began, pause := time.Now(), firstPoll
+	// mayArrive is set once a send may have reached the agent.
+	mayArrive := false
 	for f.shows(asked) {
 		mark := ag.set.begun()
 		sctx, cancel := context.WithTimeout(f.ctx, opts.Wait)
@@ -232,17 +259,19 @@ func (f *follow) send(ag *agent, asked *a2a.TaskStatus, msg *a2a.Message) {
 			break
 		}
 		refused := errors.Is(err, a2a.ErrInvalidParams)
+		mayArrive = mayArrive || !unsent(err)
 		// It may have arrived, or the task have moved on: look before doing
 		// more. A read that does not count is made again while the task shows
 		// the wait.
 		read := false
+		var now a2a.TaskStatus
 		for {
 			select {
 			case <-f.ctx.Done():
 			case <-time.After(pause):
 			}
 			pause = min(2*pause, maxPoll)
-			read = f.reread(f.ctx, ag, msg.TaskID)
+			now, read = f.reread(f.ctx, ag, msg.TaskID)
 			if read || refused || time.Since(began) >= opts.LostAfter || !f.shows(asked) {
 				break
 			}
@@ -254,11 +283,29 @@ func (f *follow) send(ag *agent, asked *a2a.TaskStatus, msg *a2a.Message) {
 		case refused:
 			f.giveUp(asked, lostRefusedUnread)
 		case time.Since(began) < opts.LostAfter:
+			// Sent again under the same rule as the first time.
+			if read && !sameListing(*asked, now) {
+				f.await(asked, opts.Wait)
+				f.wakeUp()
+				return
+			}
+		case read && mayArrive:
+			// A read cannot show that a message will not arrive.
+			f.giveUp(asked, lostMaybeSent)
 		case read:
 			f.giveUp(asked, lostUnsent)
-		default:
+		case mayArrive:
 			f.giveUp(asked, lostUnsure)
+		default:
+			f.giveUp(asked, lostUnsentUnread)
 		}
 	}
 	f.wakeUp()
+}
+
+// unsent reports whether err proves that nothing of a request left: no
+// connection to the agent was made.
+func unsent(err error) bool {
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "dial"
 }

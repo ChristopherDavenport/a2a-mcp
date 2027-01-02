@@ -133,6 +133,10 @@ type Options struct {
 	// again, unchanged, are the same question. The task is read before a
 	// decision is sent, and again before one is sent again, so that none goes
 	// for a call that has changed; while it cannot be read nothing is sent.
+	// That a decision could not be sent is said where no connection was made
+	// for any send of it. This takes the client's transport not to send a
+	// request again itself: one that does can end in that error with the
+	// decision delivered.
 	// false is no decision: the task is left waiting and the MCP task ends
 	// saying so.
 	// With Approve nil every wait ends so.

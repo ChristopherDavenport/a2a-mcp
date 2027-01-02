@@ -43,10 +43,12 @@ const (
 	lostUnanswered = "The agent did not take the answer: the task still waits."
 	lostRefused    = "The agent refused the decision: the task still waits."
 	lostUnsent     = "The decision could not be sent to the agent: the task still waits."
+	lostMaybeSent  = "Sending the decision to the agent failed: it may have arrived, and the task still waited when it was read."
 	// Of these the agent's word on the task is not had.
 	lostUnsure        = "It is not known whether the agent took the decision: it gave no answer to it, and the task could not be read."
 	lostUnread        = "The decision was not sent: the task could not be read from the agent."
 	lostRefusedUnread = "The agent refused the decision, and the task could not be read from it."
+	lostUnsentUnread  = "The decision could not be sent to the agent, and the task could not be read."
 )
 
 type follow struct {
@@ -300,12 +302,25 @@ func (f *follow) follow(ctx context.Context, ag *agent) {
 		// Only after a read: of an agent back since, a stream without a snapshot
 		// would be followed with nothing known of the task.
 		if err == nil && ag.streams() && !f.resting() {
+			// The first event is the task as it was stored when the stream was
+			// asked for: like the answer to a read, it may be older than what was
+			// heard since.
+			mark, first := ag.set.begun(), true
 			for ev, err := range ag.client.SubscribeToTask(ctx, &a2a.SubscribeToTaskRequest{ID: id}) {
 				if err != nil {
 					break
 				}
 				failing = time.Time{}
-				if f.absorb(ev) {
+				var rested, dropped bool
+				if first {
+					first = false
+					rested, dropped = f.take(mark, ev)
+				} else {
+					rested = f.absorb(ev)
+				}
+				// A dropped one may have been the newer all the same, and the
+				// agent say no more: the stream is left and the task read.
+				if rested || dropped {
 					break
 				}
 			}
@@ -434,7 +449,8 @@ func (f *follow) absorb(ev a2a.Event) bool {
 // of the task has changed since mark, nobody can say which of the two is newer,
 // so a task in it is dropped, but for one that has ended, which is older than
 // nothing. A follow with no stream open then reads again at once; with one, the
-// stream brings what is new. A message is taken whenever it comes: it is
+// stream brings what is new, and when the dropped one is its first event the
+// follow leaves it and reads. A message is taken whenever it comes: it is
 // something said, and of the task it says only that what it answers is behind it.
 func (f *follow) takeAnswer(mark uint64, ev a2a.Event) (rests bool) {
 	rests, _ = f.take(mark, ev)
@@ -738,8 +754,10 @@ func (f *follow) finish(why string) {
 }
 
 // stands says that the task is as it was: an answer to it did not get through.
+// Where the task could not be read after, as for lostUnsentUnread, nobody can
+// say how it is, and the call says it is lost.
 func (f *follow) stands() bool {
-	return f.lost == lostUnanswered || f.lost == lostRefused || f.lost == lostUnsent
+	return f.lost == lostUnanswered || f.lost == lostRefused || f.lost == lostUnsent || f.lost == lostMaybeSent
 }
 
 // result is the call's result once the follow is over.
