@@ -14,6 +14,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -48,6 +49,9 @@ type fake struct {
 	deaf bool
 	// chatty has a stale task followed by a message.
 	chatty bool
+	// field and value are set by recasts, and now by asksNow.
+	field      string
+	value, now any
 	// steered are the messages taken by a working task, and histories the
 	// history length each request asked for, -1 for none said.
 	steered   []*a2a.Message
@@ -136,6 +140,13 @@ func (f *fake) decisions() [][]map[string]any {
 	return append([][]map[string]any(nil), f.approvals...)
 }
 
+// taken are the messages a working task took.
+func (f *fake) taken() []*a2a.Message {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.steered)
+}
+
 func (f *fake) history(method string, n *int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -220,7 +231,13 @@ func (f *fake) Execute(ctx context.Context, x *a2asrv.ExecutorContext) iter.Seq2
 		escalate := func(mode string) *a2a.Message {
 			m := say("may I run rm -rf /secret?")
 			call := func(id string) map[string]any {
-				return map[string]any{"call_id": id, "name": "shell_exec", "arguments": `{"cmd":"rm -rf /secret"}`, "reason": "the policy asks"}
+				var args any = `{"cmd":"rm -rf /secret"}`
+				f.mu.Lock()
+				if f.now != nil {
+					args = f.now
+				}
+				f.mu.Unlock()
+				return map[string]any{"call_id": id, "name": "shell_exec", "arguments": args, "reason": "the policy asks"}
 			}
 			calls, pending := []any{call("1")}, []any{}
 			switch mode {
@@ -441,6 +458,39 @@ func (f *fake) Execute(ctx context.Context, x *a2asrv.ExecutorContext) iter.Seq2
 			f.steers[x.TaskID] = ch
 			f.mu.Unlock()
 			_ = status(a2a.TaskStateWorking, nil) && wait(rest) && status(a2a.TaskStateAuthRequired, escalate("one")) && wait("go")
+		case "recast":
+			// As "later", and once released the same status message asks for
+			// the call with another argument, until it is decided.
+			ch := make(chan string, 4)
+			f.mu.Lock()
+			f.steers[x.TaskID] = ch
+			f.mu.Unlock()
+			first := escalate("one")
+			if !status(a2a.TaskStateWorking, nil) || !wait(rest) || !status(a2a.TaskStateAuthRequired, first) {
+				return
+			}
+			select {
+			case <-f.gate("go"):
+				if !status(a2a.TaskStateAuthRequired, recast(first, "arguments", recastArguments)) {
+					return
+				}
+			case <-f.gate("re"):
+				// The same call, in a message of its own.
+				if !status(a2a.TaskStateAuthRequired, escalate("one")) {
+					return
+				}
+			case <-ch:
+				_ = artifact(a2a.NewTextPart("decided")) && status(a2a.TaskStateCompleted, nil)
+				return
+			case <-ctx.Done():
+				return
+			}
+			select {
+			case <-ch:
+			case <-ctx.Done():
+				return
+			}
+			_ = artifact(a2a.NewTextPart("decided")) && status(a2a.TaskStateCompleted, nil)
 		case "guards":
 			// A wait the task does not end on: the agent's execution goes on.
 			_ = status(a2a.TaskStateWorking, nil) && wait(rest) && status(a2a.TaskStateAuthRequired, say("sign in")) && wait(rest+" in")
@@ -527,6 +577,40 @@ func (f *fake) takes() bool {
 	return len(f.steers) == 1
 }
 
+// recastArguments are what a call of a wait that was recast asks with.
+const recastArguments = `{"cmd":"rm -rf /"}`
+
+// recast is a copy of the message of a wait, by the same id, whose calls have
+// value for a field.
+func recast(m *a2a.Message, field string, value any) *a2a.Message {
+	c := *m
+	c.Metadata = maps.Clone(m.Metadata)
+	var calls []any
+	listed, _ := m.Metadata["agentturn.escalated_calls"].([]any)
+	for _, l := range listed {
+		of, _ := l.(map[string]any)
+		of = maps.Clone(of)
+		of[field] = value
+		calls = append(calls, of)
+	}
+	c.Metadata["agentturn.escalated_calls"] = calls
+	return &c
+}
+
+// recasts has a read of a task give its wait recast, with nothing said of it.
+func (f *fake) recasts(field string, value any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.field, f.value = field, value
+}
+
+// asksNow has the calls asked from here on have these arguments.
+func (f *fake) asksNow(arguments any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.now = arguments
+}
+
 // steering takes a message to a working task, which a2a-go's own handler
 // refuses while the task's execution runs.
 type steering struct {
@@ -589,6 +673,14 @@ func (s steering) GetTask(ctx context.Context, req *a2a.GetTaskRequest) (*a2a.Ta
 		}
 	}
 	t, err := s.RequestHandler.GetTask(ctx, req)
+	s.f.mu.Lock()
+	field, value := s.f.field, s.f.value
+	s.f.mu.Unlock()
+	if field != "" && err == nil && t.Status.Message != nil {
+		changed := *t
+		changed.Status.Message = recast(t.Status.Message, field, value)
+		t = &changed
+	}
 	s.f.keep(ctx, "get")
 	return t, err
 }
@@ -836,6 +928,23 @@ func (s *served) comesBack() {
 		(*working).ServeHTTP(w, r)
 	})
 	s.handler.Store(&broken)
+}
+
+// failReads has each read of a task fail, and no other request, until mend is
+// called.
+func (s *served) failReads() (mend func()) {
+	working := s.handler.Load()
+	var broken http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil || strings.Contains(string(body), `"GetTask"`) {
+			http.Error(w, "broken", http.StatusBadGateway)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		(*working).ServeHTTP(w, r)
+	})
+	s.handler.Store(&broken)
+	return func() { s.handler.Store(working) }
 }
 
 // restart serves the agent anew: it keeps no task of before.

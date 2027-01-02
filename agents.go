@@ -127,9 +127,14 @@ type Options struct {
 	// Approve decides a call an agent's task waits to be allowed, one call at
 	// a time. It is the harness's: no model is asked and nothing of the call
 	// goes through MCP. While it has not returned the MCP task is working,
-	// and nothing bounds it; its context ends when the task no longer waits
-	// or the follow ends, and what it returns then is dropped. false is no
-	// decision: the task is left waiting and the MCP task ends saying so.
+	// and nothing bounds it; its context ends when the task no longer waits,
+	// when the wait is for a call with another name or arguments, or the follow
+	// ends, and what it returns then is dropped. The same calls waited for
+	// again, unchanged, are the same question. The task is read before a
+	// decision is sent, and again before one is sent again, so that none goes
+	// for a call that has changed; while it cannot be read nothing is sent.
+	// false is no decision: the task is left waiting and the MCP task ends
+	// saying so.
 	// With Approve nil every wait ends so.
 	Approve func(context.Context, Approval) (Decision, bool)
 	// Maker makes agents for the caller, who then has the tools agent_create and

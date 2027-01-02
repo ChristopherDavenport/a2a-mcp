@@ -4,9 +4,13 @@ package a2amcp
 // it goes through MCP: the call is in no result, no event and no question.
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -55,11 +59,26 @@ func asks(s a2a.TaskStatus) (calls []Approval) {
 		if id == "" || name == "" {
 			return nil
 		}
-		args, _ := m["arguments"].(string)
 		reason, _ := m["reason"].(string)
-		calls = append(calls, Approval{CallID: id, Name: name, Arguments: json.RawMessage(args), Reason: reason})
+		calls = append(calls, Approval{CallID: id, Name: name, Arguments: arguments(m), Reason: reason})
 	}
 	return calls
+}
+
+// arguments is what a listed call runs with: a string as it is, any other value
+// as its JSON, and empty where none is given.
+func arguments(call map[string]any) json.RawMessage {
+	v, given := call["arguments"]
+	if text, ok := v.(string); ok || !given {
+		return json.RawMessage(text)
+	}
+	var b bytes.Buffer
+	e := json.NewEncoder(&b)
+	// It is read by whoever decides: "&&" and "<" as they were written.
+	e.SetEscapeHTML(false)
+	// A value that was decoded from JSON is encoded.
+	_ = e.Encode(v)
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n"))
 }
 
 // sameCalls reports whether b waits for the calls a did.
@@ -73,6 +92,35 @@ func sameCalls(a, b a2a.TaskStatus) bool {
 	}
 	of := ids(b)
 	return len(of) > 0 && slices.Equal(of, ids(a))
+}
+
+// shown is a digest of what whoever decides a call is shown of what it does: its
+// name and its arguments, as [Approval] has them.
+func shown(c Approval) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q %q", c.Name, c.Arguments))
+	return hex.EncodeToString(sum[:16])
+}
+
+// sameListing reports whether b lists the calls a does, each by the same id and
+// shown the same.
+func sameListing(a, b a2a.TaskStatus) bool {
+	of := func(s a2a.TaskStatus) (listed []string) {
+		for _, c := range asks(s) {
+			listed = append(listed, fmt.Sprintf("%q %s", c.CallID, shown(c)))
+		}
+		slices.Sort(listed)
+		return listed
+	}
+	return slices.Equal(of(a), of(b))
+}
+
+// sameWait reports whether s waits for what asked did: the same calls to be
+// allowed, in whatever message says so, or else, of a question, the same status.
+func sameWait(asked, s a2a.TaskStatus) bool {
+	if asks(asked) != nil {
+		return sameListing(asked, s)
+	}
+	return sameStatus(asked, s)
 }
 
 // askLocked asks the harness about a wait it has not been asked about. The
@@ -107,9 +155,14 @@ func (f *follow) ask(ctx context.Context, ag *agent, asked *a2a.TaskStatus, msg 
 		}
 		msg.Parts = append(msg.Parts, a2a.NewDataPart(data))
 	}
+	if msg.Parts != nil && !f.look(ctx, ag, msg.TaskID) {
+		return
+	}
 	f.mu.Lock()
 	current := ctx.Err() == nil
 	if current {
+		// The wait as it was said last, which may be a message since.
+		asked = f.asked
 		f.withdraw = nil
 		if msg.Parts == nil {
 			// No decision: the follow ends saying that the task waits.
@@ -124,8 +177,47 @@ func (f *follow) ask(ctx context.Context, ag *agent, asked *a2a.TaskStatus, msg 
 	}
 }
 
+// look reads the task before a decision on its wait is sent, so that a change
+// of the wait that nothing told of is taken first and withdraws the question. A
+// read that fails, or that is dropped because something was heard since it
+// began, does not count, and the task is read again. It reports whether the task
+// was read; when it was not and ctx is not done, the follow has ended.
+func (f *follow) look(ctx context.Context, ag *agent, id a2a.TaskID) bool {
+	for began, pause := time.Now(), firstPoll; ; pause = min(2*pause, maxPoll) {
+		if f.reread(ctx, ag, id) {
+			return true
+		}
+		if time.Since(began) >= ag.set.opts.LostAfter {
+			f.giveUpAsking(ctx, lostUnread)
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(pause):
+		}
+	}
+}
+
+// reread reads the task once, and reports whether what was read was taken.
+func (f *follow) reread(ctx context.Context, ag *agent, id a2a.TaskID) bool {
+	rctx, cancel := context.WithTimeout(ctx, readTimeout)
+	defer cancel()
+	mark := ag.set.begun()
+	t, err := ag.get(rctx, id)
+	if err != nil {
+		return false
+	}
+	rests, dropped := f.take(mark, t)
+	if rests {
+		f.settle()
+	}
+	return !dropped
+}
+
 // send sends the decisions, again while they do not arrive and the task
-// waits for them, and wakes the follow to see what comes of it.
+// waits for them, and wakes the follow to see what comes of it. Nothing is
+// sent again before the task has been read and shows the calls as decided.
 func (f *follow) send(ag *agent, asked *a2a.TaskStatus, msg *a2a.Message) {
 	opts := ag.set.opts
 	began, pause := time.Now(), firstPoll
@@ -139,24 +231,33 @@ func (f *follow) send(ag *agent, asked *a2a.TaskStatus, msg *a2a.Message) {
 			f.await(asked, opts.Wait)
 			break
 		}
-		select {
-		case <-f.ctx.Done():
-		case <-time.After(pause):
+		refused := errors.Is(err, a2a.ErrInvalidParams)
+		// It may have arrived, or the task have moved on: look before doing
+		// more. A read that does not count is made again while the task shows
+		// the wait.
+		read := false
+		for {
+			select {
+			case <-f.ctx.Done():
+			case <-time.After(pause):
+			}
+			pause = min(2*pause, maxPoll)
+			read = f.reread(f.ctx, ag, msg.TaskID)
+			if read || refused || time.Since(began) >= opts.LostAfter || !f.shows(asked) {
+				break
+			}
 		}
-		pause = min(2*pause, maxPoll)
-		// It may have arrived, or the task have moved on: look before
-		// sending again.
-		rctx, cancel := context.WithTimeout(f.ctx, readTimeout)
-		mark = ag.set.begun()
-		if t, err := ag.get(rctx, msg.TaskID); err == nil {
-			f.takeAnswer(mark, t)
-		}
-		cancel()
+		// Each of these does nothing when the task waits so no longer.
 		switch {
-		case errors.Is(err, a2a.ErrInvalidParams):
+		case refused && read:
 			f.giveUp(asked, lostRefused)
-		case time.Since(began) >= opts.LostAfter:
+		case refused:
+			f.giveUp(asked, lostRefusedUnread)
+		case time.Since(began) < opts.LostAfter:
+		case read:
 			f.giveUp(asked, lostUnsent)
+		default:
+			f.giveUp(asked, lostUnsure)
 		}
 	}
 	f.wakeUp()

@@ -101,6 +101,16 @@ a task waits on; its answer goes to the agent over A2A. To a model, and to
 every MCP client, the task only waits or works: no question, no `_meta`, no
 event and no tool is about an approval.
 
+A decision is for the call as it was shown. An agent's decision message names the
+call alone, so a wait that comes again for the same call with other arguments
+would take a yes given for the old ones. The question is then withdrawn and asked
+anew, and the task is read once more before anything is sent, for a change the
+stream has not told. A read that fails, or that something heard since it began
+overtakes, is not that read; and after a send that failed, nothing goes out again
+before one. The same calls waited for again, unchanged, are the same
+question, and a decision on them stands. What the agent does with a decision
+that crosses a change on the way is its own.
+
 ## A task says what it is and where it is
 
 A client that lists its MCP tasks shows a line for each. The ids are in the MCP
