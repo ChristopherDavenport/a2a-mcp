@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -15,8 +16,19 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2aclient"
 )
 
-// The tests' agents answer at once.
-func init() { firstPoll, maxPoll = 10*time.Millisecond, 50*time.Millisecond }
+// The tests' agents answer at once. longPolls, set for a process of its own,
+// has nothing a follow does wait for a pause of its to pass.
+func init() {
+	firstPoll, maxPoll = 10*time.Millisecond, 50*time.Millisecond
+	if os.Getenv(longPolls) != "" {
+		firstPoll, maxPoll = time.Hour, time.Hour
+	}
+}
+
+const longPolls = "A2AMCP_TEST_LONG_POLLS"
+
+// LongPolls is the name of the variable that lengthens the pauses.
+const LongPolls = longPolls
 
 // Woken reports that the follow of a task was told to read again and has not
 // yet: its stream is open.

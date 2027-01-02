@@ -69,8 +69,10 @@ type fake struct {
 	// approvals are the parts of each decision received.
 	approvals [][]map[string]any
 	// holdNext names the request whose next answer is made at once and given
-	// only when "old" is released: "get", "cancel" or "send", a message to a
-	// working task. "held" is closed as it is made.
+	// only when "old" is released: "get", "cancel", "send", a message to a
+	// working task, or "snapshot", the first event of a resubscribe. With
+	// "subscribing" that event is not made before. "held" is closed as the
+	// request is kept.
 	holdNext string
 	// watched counts the times a stream of subscribe has said a task works.
 	watched int
@@ -491,6 +493,27 @@ func (f *fake) Execute(ctx context.Context, x *a2asrv.ExecutorContext) iter.Seq2
 				return
 			}
 			_ = artifact(a2a.NewTextPart("decided")) && status(a2a.TaskStateCompleted, nil)
+		case "series":
+			// Two calls to be allowed, one after the other, with no word between,
+			// and none after until released.
+			ch := make(chan string, 4)
+			f.mu.Lock()
+			f.steers[x.TaskID] = ch
+			f.mu.Unlock()
+			decided := func() bool {
+				select {
+				case <-ch:
+					return true
+				case <-ctx.Done():
+					return false
+				}
+			}
+			_ = status(a2a.TaskStateWorking, nil) && wait(rest) && status(a2a.TaskStateAuthRequired, escalate("one")) && decided() &&
+				status(a2a.TaskStateAuthRequired, escalate("next")) && decided() && wait("go")
+		case "steps":
+			// It says something, then asks to be allowed a call.
+			_ = status(a2a.TaskStateWorking, nil) && wait(rest) && status(a2a.TaskStateWorking, say("step two")) &&
+				wait(rest+" step") && status(a2a.TaskStateAuthRequired, escalate("one")) && wait("go")
 		case "guards":
 			// A wait the task does not end on: the agent's execution goes on.
 			_ = status(a2a.TaskStateWorking, nil) && wait(rest) && status(a2a.TaskStateAuthRequired, say("sign in")) && wait(rest+" in")
@@ -776,8 +799,15 @@ func (s steering) SubscribeToTask(ctx context.Context, req *a2a.SubscribeToTaskR
 			case <-ctx.Done():
 			}
 		}
-		snapshot := drop
+		// The stream can be kept back before its first event is made, and once
+		// it is.
+		s.f.keep(ctx, "subscribing")
+		snapshot, first := drop, true
 		for ev, err := range s.RequestHandler.SubscribeToTask(ctx, req) {
+			if first && err == nil {
+				first = false
+				s.f.keep(ctx, "snapshot")
+			}
 			if snapshot && err == nil {
 				snapshot = false
 				continue
