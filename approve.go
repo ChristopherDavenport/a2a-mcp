@@ -4,7 +4,10 @@ package a2amcp
 // it goes through MCP: the call is in no result, no event and no question.
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,11 +59,26 @@ func asks(s a2a.TaskStatus) (calls []Approval) {
 		if id == "" || name == "" {
 			return nil
 		}
-		args, _ := m["arguments"].(string)
 		reason, _ := m["reason"].(string)
-		calls = append(calls, Approval{CallID: id, Name: name, Arguments: json.RawMessage(args), Reason: reason})
+		calls = append(calls, Approval{CallID: id, Name: name, Arguments: arguments(m), Reason: reason})
 	}
 	return calls
+}
+
+// arguments is what a listed call runs with: a string as it is, any other value
+// as its JSON, and empty where none is given.
+func arguments(call map[string]any) json.RawMessage {
+	v, given := call["arguments"]
+	if text, ok := v.(string); ok || !given {
+		return json.RawMessage(text)
+	}
+	var b bytes.Buffer
+	e := json.NewEncoder(&b)
+	// It is read by whoever decides: "&&" and "<" as they were written.
+	e.SetEscapeHTML(false)
+	// A value that was decoded from JSON is encoded.
+	_ = e.Encode(v)
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n"))
 }
 
 // sameCalls reports whether b waits for the calls a did.
@@ -76,17 +94,33 @@ func sameCalls(a, b a2a.TaskStatus) bool {
 	return len(of) > 0 && slices.Equal(of, ids(a))
 }
 
-// sameListing reports whether b lists the calls a does, each by the same id,
-// with the same name and arguments: what whoever decides is shown.
+// shown is a digest of what whoever decides a call is shown of what it does: its
+// name and its arguments, as [Approval] has them.
+func shown(c Approval) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q %q", c.Name, c.Arguments))
+	return hex.EncodeToString(sum[:16])
+}
+
+// sameListing reports whether b lists the calls a does, each by the same id and
+// shown the same.
 func sameListing(a, b a2a.TaskStatus) bool {
 	of := func(s a2a.TaskStatus) (listed []string) {
 		for _, c := range asks(s) {
-			listed = append(listed, fmt.Sprintf("%q %q %q", c.CallID, c.Name, c.Arguments))
+			listed = append(listed, fmt.Sprintf("%q %s", c.CallID, shown(c)))
 		}
 		slices.Sort(listed)
 		return listed
 	}
 	return slices.Equal(of(a), of(b))
+}
+
+// sameWait reports whether s waits for what asked did: the same calls to be
+// allowed, in whatever message says so, or else, of a question, the same status.
+func sameWait(asked, s a2a.TaskStatus) bool {
+	if asks(asked) != nil {
+		return sameListing(asked, s)
+	}
+	return sameStatus(asked, s)
 }
 
 // askLocked asks the harness about a wait it has not been asked about. The
@@ -127,6 +161,8 @@ func (f *follow) ask(ctx context.Context, ag *agent, asked *a2a.TaskStatus, msg 
 	f.mu.Lock()
 	current := ctx.Err() == nil
 	if current {
+		// The wait as it was said last, which may be a message since.
+		asked = f.asked
 		f.withdraw = nil
 		if msg.Parts == nil {
 			// No decision: the follow ends saying that the task waits.
@@ -156,7 +192,7 @@ func (f *follow) look(ctx context.Context, ag *agent, asked *a2a.TaskStatus, id 
 			f.observe(mark, t)
 			return true
 		case time.Since(began) >= ag.set.opts.LostAfter:
-			f.giveUp(asked, lostUnsent)
+			f.giveUp(asked, lostUnread)
 			return false
 		}
 		select {
@@ -172,6 +208,8 @@ func (f *follow) look(ctx context.Context, ag *agent, asked *a2a.TaskStatus, id 
 func (f *follow) send(ag *agent, asked *a2a.TaskStatus, msg *a2a.Message) {
 	opts := ag.set.opts
 	began, pause := time.Now(), firstPoll
+	// read is whether the task was read since the last send.
+	read := false
 	for f.shows(asked) {
 		mark := ag.set.begun()
 		sctx, cancel := context.WithTimeout(f.ctx, opts.Wait)
@@ -191,7 +229,8 @@ func (f *follow) send(ag *agent, asked *a2a.TaskStatus, msg *a2a.Message) {
 		// sending again.
 		rctx, cancel := context.WithTimeout(f.ctx, readTimeout)
 		mark = ag.set.begun()
-		if t, err := ag.get(rctx, msg.TaskID); err == nil {
+		t, rerr := ag.get(rctx, msg.TaskID)
+		if read = rerr == nil; read {
 			f.takeAnswer(mark, t)
 		}
 		cancel()
@@ -199,7 +238,11 @@ func (f *follow) send(ag *agent, asked *a2a.TaskStatus, msg *a2a.Message) {
 		case errors.Is(err, a2a.ErrInvalidParams):
 			f.giveUp(asked, lostRefused)
 		case time.Since(began) >= opts.LostAfter:
-			f.giveUp(asked, lostUnsent)
+			why := lostUnsent
+			if !read {
+				why = lostUnsure
+			}
+			f.giveUp(asked, why)
 		}
 	}
 	f.wakeUp()

@@ -129,7 +129,8 @@ type Options struct {
 	// goes through MCP. While it has not returned the MCP task is working,
 	// and nothing bounds it; its context ends when the task no longer waits,
 	// when the wait is for a call with another name or arguments, or the follow
-	// ends, and what it returns then is dropped. The task is read once more
+	// ends, and what it returns then is dropped. The same calls waited for
+	// again, unchanged, are the same question. The task is read once more
 	// before a decision is sent, so that none goes for a call that has changed.
 	// false is no decision: the task is left waiting and the MCP task ends
 	// saying so.

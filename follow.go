@@ -43,6 +43,9 @@ const (
 	lostUnanswered = "The agent did not take the answer: the task still waits."
 	lostRefused    = "The agent refused the decision: the task still waits."
 	lostUnsent     = "The decision could not be sent to the agent: the task still waits."
+	// Of these two the agent's word on the task is not had.
+	lostUnsure = "It is not known whether the agent took the decision: it gave no answer to it, and the task could not be read."
+	lostUnread = "The decision was not sent: the task could not be read from the agent."
 )
 
 type follow struct {
@@ -510,7 +513,8 @@ func (f *follow) status(s a2a.TaskStatus) {
 	// The decided calls are asked about once: agentturn gives no two calls of a
 	// conversation one id. In the status that was decided they are an older
 	// reading, and in another one the agent refused the decision.
-	if f.decided != nil && sameCalls(*f.decided, s) {
+	// A call that has changed is not the one decided, and is asked about.
+	if f.decided != nil && sameCalls(*f.decided, s) && sameListing(*f.decided, s) {
 		if !sameStatus(*f.decided, s) {
 			f.task.Status = s
 			f.finish(lostRefused)
@@ -518,13 +522,17 @@ func (f *follow) status(s a2a.TaskStatus) {
 		return
 	}
 	f.task.Status = s
-	// A question is withdrawn when the task waits so no longer: on another
-	// status, or on the same for a call that has changed.
-	if f.asked != nil && (!sameStatus(*f.asked, s) || !sameListing(*f.asked, s)) {
+	// A question is withdrawn when the task waits so no longer. A wait for the
+	// same calls, shown the same, is the same wait in whatever message.
+	switch {
+	case f.asked == nil:
+	case !sameWait(*f.asked, s):
 		if f.withdraw != nil {
 			f.withdraw()
 		}
 		f.asked, f.withdraw = nil, nil
+	case f.withdraw != nil && !sameStatus(*f.asked, s):
+		f.asked = &s
 	}
 	if s.State == a2a.TaskStateWorking && s.Message != nil {
 		if s.Message.Metadata[metaHeld] == nil {

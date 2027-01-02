@@ -258,7 +258,7 @@ func TestAWaitThatChangesWhileItIsAskedAbout(t *testing.T) {
 		},
 		// The stream says nothing of it.
 		"only a read shows it": func(_ *testing.T, r *rig, p *person) {
-			r.agent.recasts()
+			r.agent.recasts("arguments", recastArguments)
 			p.says <- &a2amcp.Decision{Approve: true}
 		},
 	} {
@@ -327,9 +327,33 @@ func TestADecisionThatCannotBeReadForIsGivenUp(t *testing.T) {
 	// Reads alone fail: the stream stays, and no poll is made beside it.
 	defer r.agent.failReads()()
 	p.says <- &a2amcp.Decision{Approve: true}
-	want(t, ended(t, res), "could not be sent to the agent")
+	got := ended(t, res)
+	want(t, got, "was not sent: the task could not be read")
+	if strings.Contains(got, "still waits") {
+		t.Errorf("said to wait, unread: %s", got)
+	}
 	if got := r.agent.taken(); len(got) != 0 {
 		t.Errorf("sent %d messages", len(got))
+	}
+}
+
+// A decision that got no answer, of a task that then cannot be read, is not
+// said to be undecided.
+func TestADecisionThatMayHaveArrived(t *testing.T) {
+	p := newPerson()
+	r := newRig(t, a2amcp.Options{Approve: p.approve, Wait: time.Second, LostAfter: 200 * time.Millisecond}, serveOptions{})
+	res := r.connect().send("recast q", "")
+	r.agent.release("q")
+	receive(t, "asked", p.asked)
+	r.agent.failSends(func(w http.ResponseWriter, _ *http.Request) {
+		r.agent.failReads()
+		http.Error(w, "broken", http.StatusBadGateway)
+	})
+	p.says <- &a2amcp.Decision{Approve: true}
+	got := ended(t, res)
+	want(t, got, "not known whether the agent took the decision")
+	if strings.Contains(got, "still waits") {
+		t.Errorf("said to wait, unread: %s", got)
 	}
 }
 
